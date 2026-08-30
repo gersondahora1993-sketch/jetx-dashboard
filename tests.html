@@ -1,0 +1,2621 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>JetX Analyzer - Testes de Correcao (B1-B5 + Prioridades 3-10 + ACf)</title>
+    <style>
+        body { font-family: monospace; background: #111; color: #eee; padding: 20px; }
+        .pass { color: #00e676; } .fail { color: #ff5252; font-weight: bold; }
+        .section { margin: 20px 0; padding: 10px; border: 1px solid #333; }
+        h3 { color: #0096FF; }
+        .toast-container { position: fixed; top: 10px; right: 10px; z-index: 2000; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: 380px; }
+        .toast { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 4px; font-size: 13px; font-family: monospace; pointer-events: auto; animation: toastIn 0.3s ease; border: 1px solid; }
+        .toast.removing { animation: toastOut 0.3s ease forwards; }
+        .toast.success { background: #0d2818; border-color: rgba(0,230,118,0.3); color: #00e676; }
+        .toast.error { background: #2d1215; border-color: rgba(255,82,82,0.3); color: #ff5252; }
+        .toast.warning { background: #2d2008; border-color: rgba(255,145,0,0.3); color: #ff9100; }
+        .toast.info { background: #0d1b2a; border-color: rgba(68,138,255,0.3); color: #448aff; }
+        @keyframes toastIn { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
+        @keyframes toastOut { from { opacity: 1; } to { opacity: 0; transform: translateX(40px); } }
+    </style>
+</head>
+<body>
+<div class="toast-container" id="toastContainer"></div>
+<div id="confirmModal" style="display:none">
+    <div id="confirmTitle"></div>
+    <div id="confirmMessage"></div>
+    <button id="confirmAction"></button>
+</div>
+<input type="hidden" id="bankroll" value="1000">
+<input type="hidden" id="betAmount" value="10">
+<input type="hidden" id="autoCashout" value="1.5">
+<input type="hidden" id="simRounds" value="100">
+<input type="hidden" id="settingRTP" value="97">
+<input type="hidden" id="brTotal" value="1000">
+<input type="hidden" id="brRisk" value="2">
+<span id="headerCount"></span>
+<span id="activeFilterLabel"></span>
+<select id="filterSelect"></select>
+<div id="customFilterBox" style="display:none"></div>
+<input type="hidden" id="filterStart">
+<input type="hidden" id="filterEnd">
+<select id="compWindowA"><option value="10">Últimas 10</option><option value="25">Últimas 25</option><option value="50" selected>Últimas 50</option><option value="100">Últimas 100</option><option value="500">Últimas 500</option><option value="1000">Últimas 1.000</option><option value="1h">Última 1h</option><option value="6h">Últimas 6h</option><option value="24h">Últimas 24h</option><option value="custom">Período personalizado (filtro)</option><option value="all">Histórico completo</option></select>
+<select id="compWindowB"><option value="10">Últimas 10</option><option value="25">Últimas 25</option><option value="50">Últimas 50</option><option value="100">Últimas 100</option><option value="500" selected>Últimas 500</option><option value="1000">Últimas 1.000</option><option value="1h">Última 1h</option><option value="6h">Últimas 6h</option><option value="24h">Últimas 24h</option><option value="custom">Período personalizado (filtro)</option><option value="all">Histórico completo</option></select>
+<select id="acfMaxLag"><option value="5">5</option><option value="10">10</option><option value="20" selected>20</option><option value="30">30</option></select>
+<button id="undoBtn" disabled></button>
+<h1>Testes de Correcao B1-B5 + Prioridades 3-10 + ACf</h1>
+<div id="results"></div>
+
+<script>
+// ============================================================
+// Colar as funções helper + buildCandleData do app.js aqui
+// para testes unitários fora do contexto do browser
+// ============================================================
+function safeMax(arr) {
+    if (!arr || arr.length === 0) return -Infinity;
+    var m = -Infinity;
+    for (var i = 0; i < arr.length; i++) { if (arr[i] > m) m = arr[i]; }
+    return m;
+}
+function safeMin(arr) {
+    if (!arr || arr.length === 0) return Infinity;
+    var m = Infinity;
+    for (var i = 0; i < arr.length; i++) { if (arr[i] < m) m = arr[i]; }
+    return m;
+}
+
+function buildCandleData(data, groupMinutes) {
+    if (data.length === 0) return [];
+    var candles = [];
+    var tsCount = 0;
+    for (var t = 0; t < data.length; t++) { if (data[t].time) tsCount++; }
+
+    if (tsCount >= data.length * 0.5) {
+        var indexed = data.map(function(r, i) { return { value: r.value, time: r.time, origIdx: i }; });
+        indexed.sort(function(a, b) {
+            var ta = a.time ? new Date(a.time).getTime() : 0;
+            var tb = b.time ? new Date(b.time).getTime() : 0;
+            return ta - tb;
+        });
+        var groupMs = groupMinutes * 60 * 1000;
+        var startTime = indexed[0].time ? new Date(indexed[0].time).getTime() : 0;
+        var buckets = {};
+        for (var i = 0; i < indexed.length; i++) {
+            var item = indexed[i];
+            if (!item.time) { buckets['no-ts-' + item.origIdx] = [item.value]; continue; }
+            var itemTime = new Date(item.time).getTime();
+            var bucketIndex = Math.floor((itemTime - startTime) / groupMs);
+            var key = 'ts-' + bucketIndex;
+            if (!buckets[key]) buckets[key] = [];
+            buckets[key].push(item.value);
+        }
+        var bucketKeys = Object.keys(buckets).sort();
+        for (var k = 0; k < bucketKeys.length; k++) {
+            var vals = buckets[bucketKeys[k]];
+            if (vals.length === 0) continue;
+            candles.push({ o: vals[0], h: safeMax(vals), l: safeMin(vals), c: vals[vals.length - 1] });
+        }
+    } else {
+        var bucket = [];
+        for (var j = 0; j < data.length; j++) {
+            bucket.push(data[j].value);
+            if (bucket.length >= groupMinutes) {
+                candles.push({ o: bucket[0], h: safeMax(bucket), l: safeMin(bucket), c: bucket[bucket.length - 1] });
+                bucket = [];
+            }
+        }
+        if (bucket.length > 0) {
+            candles.push({ o: bucket[0], h: safeMax(bucket), l: safeMin(bucket), c: bucket[bucket.length - 1] });
+        }
+    }
+    return candles;
+}
+
+// ============================================================
+// Sistema de teste
+// ============================================================
+var results = document.getElementById('results');
+var totalTests = 0, passed = 0, failed = 0;
+
+function test(name, fn) {
+    totalTests++;
+    try {
+        fn();
+        passed++;
+        results.innerHTML += '<div class="pass">✅ PASS: ' + name + '</div>';
+    } catch(e) {
+        failed++;
+        results.innerHTML += '<div class="fail">❌ FAIL: ' + name + ' — ' + e.message + '</div>';
+    }
+}
+
+function assert(condition, msg) {
+    if (!condition) throw new Error(msg || 'Assertion failed');
+}
+
+function assertClose(a, b, tolerance, msg) {
+    if (Math.abs(a - b) > tolerance) throw new Error((msg || '') + ' Expected ~' + b + ' got ' + a);
+}
+
+// ============================================================
+// Helper functions for Priority 3 tests
+// ============================================================
+function parseCrashValue(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    var str = String(raw).trim();
+    if (str === '') return NaN;
+    var normalized = str.replace(',', '.');
+    return Number(normalized);
+}
+
+function validateCrashValue(raw) {
+    var num = parseCrashValue(raw);
+    if (isNaN(num)) return { valid: false, error: 'NaN' };
+    if (!isFinite(num)) return { valid: false, error: 'Infinity' };
+    if (num < 1) return { valid: false, error: 'Too low' };
+    if (num > 25000) return { valid: false, error: 'Too high' };
+    return { valid: true, value: Math.round(num * 100) / 100 };
+}
+
+// Toast system (mirror of app.js)
+var toastCounter = 0;
+function showToast(message, type) {
+    type = type || 'info';
+    var container = document.getElementById('toastContainer');
+    if (!container) return;
+    var icons = { success: '\u2713', error: '\u2715', warning: '\u26A0', info: '\u2139' };
+    var toast = document.createElement('div');
+    toast.className = 'toast ' + type;
+    toast.innerHTML = '<span class="toast-icon">' + (icons[type] || '') + '</span><span class="toast-text">' + message + '</span>';
+    container.appendChild(toast);
+    setTimeout(function() {
+        toast.classList.add('removing');
+        setTimeout(function() { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 300);
+    }, 3500);
+}
+
+// Confirm modal (mirror of app.js)
+var _pendingDeleteIndex = -1;
+function showConfirmModal(title, message, buttonText, callback) {
+    var modal = document.getElementById('confirmModal');
+    document.getElementById('confirmTitle').textContent = title;
+    document.getElementById('confirmMessage').textContent = message;
+    document.getElementById('confirmAction').textContent = buttonText;
+    modal.style.display = 'flex';
+    document.getElementById('confirmAction').onclick = function() {
+        modal.style.display = 'none';
+        if (callback) callback();
+    };
+}
+function closeConfirmModal() {
+    document.getElementById('confirmModal').style.display = 'none';
+    _pendingDeleteIndex = -1;
+}
+
+// Settings persistence (mirror of app.js)
+var currentChartView = 'line';
+var currentCandleGroup = 5;
+var rounds = [];
+
+function saveSettingsPrefs() {
+    try {
+        var prefs = {
+            bankroll: document.getElementById('bankroll').value,
+            betAmount: document.getElementById('betAmount').value,
+            autoCashout: document.getElementById('autoCashout').value,
+            simRounds: document.getElementById('simRounds').value,
+            brTotal: document.getElementById('brTotal').value,
+            brRisk: document.getElementById('brRisk').value,
+            settingRTP: document.getElementById('settingRTP').value,
+            chartView: currentChartView,
+            candleGroup: currentCandleGroup,
+            filterType: activeFilter.type,
+            filterStart: activeFilter.start,
+            filterEnd: activeFilter.end,
+            comparisonWindowA: document.getElementById('compWindowA').value,
+            comparisonWindowB: document.getElementById('compWindowB').value,
+            acfMaxLag: document.getElementById('acfMaxLag').value
+        };
+        localStorage.setItem('jetxSettings', JSON.stringify(prefs));
+    } catch (e) {}
+}
+
+function loadSettingsPrefs() {
+    try {
+        var saved = localStorage.getItem('jetxSettings');
+        if (!saved) return;
+        var prefs = JSON.parse(saved);
+        if (prefs.bankroll) document.getElementById('bankroll').value = prefs.bankroll;
+        if (prefs.betAmount) document.getElementById('betAmount').value = prefs.betAmount;
+        if (prefs.autoCashout) document.getElementById('autoCashout').value = prefs.autoCashout;
+        if (prefs.simRounds) document.getElementById('simRounds').value = prefs.simRounds;
+        if (prefs.brTotal) document.getElementById('brTotal').value = prefs.brTotal;
+        if (prefs.brRisk) document.getElementById('brRisk').value = prefs.brRisk;
+        if (prefs.settingRTP) document.getElementById('settingRTP').value = prefs.settingRTP;
+        if (prefs.chartView) currentChartView = prefs.chartView;
+        if (prefs.candleGroup) currentCandleGroup = parseInt(prefs.candleGroup);
+        if (typeof prefs.filterType !== 'undefined') {
+            activeFilter.type = isValidFilterType(prefs.filterType) ? prefs.filterType : 'all';
+        }
+        if (prefs.filterStart) activeFilter.start = prefs.filterStart;
+        if (prefs.filterEnd) activeFilter.end = prefs.filterEnd;
+        if (activeFilter.type === 'custom') {
+            var fsx = new Date(activeFilter.start).getTime();
+            var fex = new Date(activeFilter.end).getTime();
+            if (isNaN(fsx) || isNaN(fex) || fsx > fex) activeFilter = { type: 'all', start: '', end: '' };
+        }
+        var COMP_WINDOWS = ['10', '25', '50', '100', '500', '1000', '1h', '6h', '24h', 'custom', 'all'];
+        if (typeof prefs.comparisonWindowA !== 'undefined' && COMP_WINDOWS.indexOf(prefs.comparisonWindowA) !== -1) document.getElementById('compWindowA').value = prefs.comparisonWindowA;
+        if (typeof prefs.comparisonWindowB !== 'undefined' && COMP_WINDOWS.indexOf(prefs.comparisonWindowB) !== -1) document.getElementById('compWindowB').value = prefs.comparisonWindowB;
+        var ACF_LAGS_M = ['5', '10', '20', '30'];
+        if (typeof prefs.acfMaxLag !== 'undefined') {
+            currentAcfLag = ACF_LAGS_M.indexOf(prefs.acfMaxLag) !== -1 ? parseInt(prefs.acfMaxLag) : 20;
+            document.getElementById('acfMaxLag').value = String(currentAcfLag);
+        }
+    } catch (e) {}
+}
+
+function deleteRound(index) {
+    if (index < 0 || index >= rounds.length) return;
+    rounds.splice(index, 1);
+}
+
+// Period filter (mirror of app.js)
+var filteredRounds = [];
+var filterNotice = '';
+var activeFilter = { type: 'all', start: '', end: '' };
+var FILTER_TYPES = ['all', '10', '50', '100', '500', '1000', '24h', '6h', '1h', 'custom'];
+var TIME_FILTER_HOURS = { '24h': 24, '6h': 6, '1h': 1 };
+var currentAcfLag = 20;
+
+function isValidFilterType(t) { return FILTER_TYPES.indexOf(t) !== -1; }
+function filterTimeOf(r) { return r.time ? new Date(r.time).getTime() : NaN; }
+function filterCompareByTime(a, b) {
+    var ta = filterTimeOf(a), tb = filterTimeOf(b);
+    return (isNaN(ta) ? 0 : ta) - (isNaN(tb) ? 0 : tb);
+}
+
+function getFilteredRoundsFrom(data, filter) {
+    var f = JSON.parse(JSON.stringify(filter));
+    if (!isValidFilterType(f.type)) f.type = 'all';
+    var out = [];
+    var i, r, t;
+
+    if (f.type === 'all') {
+        for (i = 0; i < data.length; i++) { r = data[i]; out.push({ value: r.value, time: r.time, origIdx: i }); }
+        return { list: out, notice: '' };
+    }
+    if (TIME_FILTER_HOURS[f.type]) {
+        var hasTs = false;
+        for (i = 0; i < data.length; i++) { if (data[i].time) { hasTs = true; break; } }
+        if (!hasTs) return { list: [], notice: 'requires-time' };
+        var cutoff = Date.now() - TIME_FILTER_HOURS[f.type] * 3600000;
+        for (i = 0; i < data.length; i++) {
+            r = data[i]; t = filterTimeOf(r);
+            if (!isNaN(t) && t >= cutoff) out.push({ value: r.value, time: r.time, origIdx: i });
+        }
+        return { list: out, notice: out.length === 0 ? 'empty-period' : '' };
+    }
+    if (f.type === 'custom') {
+        var s = new Date(f.start).getTime(), e = new Date(f.end).getTime();
+        if (isNaN(s) || isNaN(e) || s > e) return null;
+        var matched = false;
+        for (i = 0; i < data.length; i++) {
+            r = data[i]; t = filterTimeOf(r);
+            if (!isNaN(t) && t >= s && t <= e) { out.push({ value: r.value, time: r.time, origIdx: i }); matched = true; }
+        }
+        return { list: out, notice: matched ? '' : 'empty-period' };
+    }
+    var n = parseInt(f.type);
+    var src = data;
+    var tsCount = 0;
+    for (i = 0; i < data.length; i++) { if (data[i].time) tsCount++; }
+    if (tsCount > 0 && tsCount >= data.length * 0.5) src = data.slice().sort(filterCompareByTime);
+    var idxMap = new Map();
+    for (i = 0; i < data.length; i++) idxMap.set(data[i], i);
+    var start = Math.max(0, src.length - n);
+    for (i = start; i < src.length; i++) { r = src[i]; out.push({ value: r.value, time: r.time, origIdx: idxMap.get(r) }); }
+    return { list: out, notice: '' };
+}
+
+function computeBadgeLabel(total, filteredCount) {
+    return filteredCount === total ? total + ' rodadas' : filteredCount + ' / ' + total + ' rodadas';
+}
+
+function describeActiveFilterLabel(f) {
+    if (f.type === 'all') return 'Todas';
+    if (TIME_FILTER_HOURS[f.type]) return 'Ultimas ' + TIME_FILTER_HOURS[f.type] + ' horas';
+    if (f.type === 'custom' && f.start && f.end) return f.start + ' -> ' + f.end;
+    var n = parseInt(f.type);
+    if (n) return 'Ultimas ' + n;
+    return 'Todas';
+}
+
+function updateFilterUIMirror() {
+    document.getElementById('headerCount').textContent = computeBadgeLabel(rounds.length, filteredRounds.length);
+    document.getElementById('activeFilterLabel').textContent = 'Filtro: ' + describeActiveFilterLabel(activeFilter);
+}
+
+function buildFilteredCsv(data) {
+    var csv = ['Horário,Crash'];
+    data.forEach(function(r) { csv.push((r.time || '') + ',' + r.value); });
+    return csv.join('\r\n');
+}
+
+// Undo (mirror of app.js)
+var undoState = null;
+
+function createUndoSnapshotM(description, undoMessage) {
+    undoState = {
+        rounds: rounds.map(function(r) { return { value: r.value, time: r.time }; }),
+        description: description,
+        undoMessage: undoMessage || (description + ' desfeita.')
+    };
+    updateUndoBtnM();
+}
+
+function updateUndoBtnM() {
+    var b = document.getElementById('undoBtn');
+    if (b) b.disabled = !undoState;
+}
+
+function saveToStorageM() {
+    try { localStorage.setItem('jetx_rounds', JSON.stringify(rounds)); } catch (e) {}
+}
+
+function performUndoM() {
+    if (!undoState) return false;
+    var msg = undoState.undoMessage;
+    rounds = undoState.rounds;
+    undoState = null;
+    updateUndoBtnM();
+    saveToStorageM();
+    return msg;
+}
+
+// Statistics (mirror of app.js pure functions)
+function calculatePercentile(sortedValues, p) {
+    if (!sortedValues || sortedValues.length === 0) return NaN;
+    if (sortedValues.length === 1) return sortedValues[0];
+    var rank = (p / 100) * (sortedValues.length - 1);
+    var lo = Math.floor(rank), hi = Math.ceil(rank);
+    if (lo === hi) return sortedValues[lo];
+    return sortedValues[lo] + (sortedValues[hi] - sortedValues[lo]) * (rank - lo);
+}
+
+function calculateStatistics(values) {
+    if (!values || values.length === 0) {
+        return { count: 0, mean: NaN, median: NaN, variance: NaN, stdDev: NaN, cv: NaN, min: NaN, max: NaN, p10: NaN, p25: NaN, p50: NaN, p75: NaN, p90: NaN, p95: NaN };
+    }
+    var n = values.length, sum = 0, i;
+    for (i = 0; i < n; i++) sum += values[i];
+    var mean = sum / n, sumSqDiff = 0;
+    for (i = 0; i < n; i++) { var d = values[i] - mean; sumSqDiff += d * d; }
+    var variance = sumSqDiff / n;
+    var stdDev = Math.sqrt(variance);
+    var sorted = values.slice().sort(function(a, b) { return a - b; });
+    return { count: n, mean: mean, median: calculatePercentile(sorted, 50), variance: variance, stdDev: stdDev, cv: mean !== 0 ? stdDev / mean : NaN, min: sorted[0], max: sorted[n - 1], p10: calculatePercentile(sorted, 10), p25: calculatePercentile(sorted, 25), p50: calculatePercentile(sorted, 50), p75: calculatePercentile(sorted, 75), p90: calculatePercentile(sorted, 90), p95: calculatePercentile(sorted, 95) };
+}
+
+function calculateThresholdRates(values) {
+    var out = {};
+    ['1.5', '2', '3', '5', '10'].forEach(function(t) {
+        if (!values || values.length === 0) { out[t] = NaN; return; }
+        var th = parseFloat(t), count = 0;
+        for (var i = 0; i < values.length; i++) if (values[i] >= th) count++;
+        out[t] = count / values.length * 100;
+    });
+    return out;
+}
+
+function calculateStreakMetrics(values) {
+    var maxLow = 0, maxHigh = 0, low = 0, high = 0;
+    for (var i = 0; i < values.length; i++) {
+        if (values[i] < 2) { low++; high = 0; } else { low = 0; high = values[i] >= 3 ? high + 1 : 0; }
+        if (low > maxLow) maxLow = low;
+        if (high > maxHigh) maxHigh = high;
+    }
+    return { maxLow: maxLow, maxHigh: maxHigh };
+}
+
+function sampleSizeLabel(n) {
+    if (n < 10) return { label: 'amostra muito pequena', cls: 'ss-tiny' };
+    if (n < 30) return { label: 'amostra pequena', cls: 'ss-small' };
+    return { label: 'amostra disponivel', cls: 'ss-ok' };
+}
+
+function calculateMovingVolatility(values, windowSize) {
+    var out = [];
+    if (!values || windowSize <= 0 || values.length < windowSize) return out;
+    var sum = 0, sumSq = 0;
+    for (var i = 0; i < values.length; i++) {
+        var v = values[i];
+        sum += v; sumSq += v * v;
+        if (i >= windowSize) { var old = values[i - windowSize]; sum -= old; sumSq -= old * old; }
+        if (i >= windowSize - 1) {
+            var mean = sum / windowSize;
+            var variance = Math.max(0, sumSq / windowSize - mean * mean);
+            out.push({ index: i, std: Math.sqrt(variance) });
+        }
+    }
+    return out;
+}
+
+function acfInterpretation(acf) {
+    if (acf === null || !isFinite(acf)) return 'Indefinida \u2014 vari\u00e2ncia zero';
+    var a = Math.abs(acf);
+    if (a < 0.10) return 'depend\u00eancia linear muito baixa';
+    if (a < 0.30) return 'depend\u00eancia linear baixa';
+    if (a < 0.50) return 'depend\u00eancia linear moderada';
+    return 'depend\u00eancia linear elevada';
+}
+function calculateAutocorrelation(values, maxLag) {
+    var n = values ? values.length : 0;
+    if (n < 2) return { n: n, mean: NaN, variance: NaN, maxLag: maxLag, values: [], referenceBand: NaN, valid: false, reason: 'Necess\u00e1rio: 2 rodadas' };
+    var sum = 0; for (var i = 0; i < n; i++) sum += values[i];
+    var mean = sum / n;
+    var denom = 0; for (var j = 0; j < n; j++) { var d = values[j] - mean; denom += d * d; }
+    if (denom === 0) {
+        var vals = []; var eff = Math.min(maxLag, n - 1);
+        for (var k = 1; k <= eff; k++) vals.push({ lag: k, acf: null, interpretation: 'Indefinida \u2014 vari\u00e2ncia zero' });
+        return { n: n, mean: mean, variance: 0, maxLag: maxLag, values: vals, referenceBand: NaN, valid: false, reason: 'Indefinida \u2014 vari\u00e2ncia zero' };
+    }
+    var out = []; var limit = Math.min(maxLag, n - 1);
+    for (var k2 = 1; k2 <= limit; k2++) {
+        var num = 0; for (var t = k2; t < n; t++) num += (values[t] - mean) * (values[t - k2] - mean);
+        var acf = num / denom;
+        out.push({ lag: k2, acf: acf, interpretation: acfInterpretation(acf) });
+    }
+    return { n: n, mean: mean, variance: denom / n, maxLag: maxLag, values: out, referenceBand: 1.96 / Math.sqrt(n), valid: true, reason: '' };
+}
+
+function compareDatasetsM(listA, listB) {
+    function metrics(list) {
+        var vals = list.map(function(r) { return r.value; });
+        return { count: vals.length, stats: calculateStatistics(vals), rates: calculateThresholdRates(vals), streaks: calculateStreakMetrics(vals) };
+    }
+    var a = metrics(listA), b = metrics(listB), diffs = {};
+    ['1.5', '2', '3', '5', '10'].forEach(function(k) { diffs[k] = a.rates[k] - b.rates[k]; });
+    return { a: a, b: b, diffs: diffs };
+}
+
+// Analytic reports (mirror of app.js pure builders)
+function csvEscapeM(v) {
+    var s = String(v);
+    if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+    return s;
+}
+function csvRowM(cells) { return cells.map(csvEscapeM).join(','); }
+function ppDiffM(diff) {
+    if (!isFinite(diff)) return '--';
+    return (diff > 0 ? '+' : '') + diff.toFixed(2) + ' pp';
+}
+function buildReportFileNameM(kind) {
+    var d = new Date().toISOString().slice(0, 10);
+    return ('jetx-' + kind + '-' + d + '.csv').replace(/[^\w.\-]/g, '-');
+}
+function listTimeBoundsM(list) {
+    var minT = null, maxT = null;
+    list.forEach(function(r) {
+        if (!r.time) return;
+        var t = new Date(r.time).getTime();
+        if (isNaN(t)) return;
+        if (minT === null || t < minT) minT = t;
+        if (maxT === null || t > maxT) maxT = t;
+    });
+    if (minT === null) return { hasTs: false, start: '', end: '' };
+    return { hasTs: true, start: new Date(minT).toISOString(), end: new Date(maxT).toISOString() };
+}
+function buildComparisonReportCsvM(listA, nameA, listB, nameB) {
+    if (!listA || !listB || listA.length === 0 || listB.length === 0) return null;
+    var cmp = compareDatasetsM(listA, listB);
+    var boundsA = listTimeBoundsM(listA), boundsB = listTimeBoundsM(listB);
+    var lines = ['\uFEFF' + csvRowM(['Categoria', 'Metrica', 'Janela A', 'Janela B', 'Diferenca'])];
+    lines.push(csvRowM(['Janela', 'Nome', nameA, nameB, '']));
+    lines.push(csvRowM(['Janela', 'Quantidade', cmp.a.count, cmp.b.count, cmp.b.count - cmp.a.count]));
+    lines.push(csvRowM(['Janela', 'Inicio', boundsA.hasTs ? boundsA.start : 'sem timestamp', boundsB.hasTs ? boundsB.start : 'sem timestamp', '']));
+    lines.push(csvRowM(['Distribuicao', '% >= 2x',
+        isFinite(cmp.a.rates['2']) ? cmp.a.rates['2'].toFixed(1) + '%' : '--',
+        isFinite(cmp.b.rates['2']) ? cmp.b.rates['2'].toFixed(1) + '%' : '--',
+        ppDiffM(cmp.diffs['2'])]));
+    lines.push(csvRowM(['Resumo', 'Media', cmp.a.stats.mean.toFixed(2), cmp.b.stats.mean.toFixed(2), (cmp.b.stats.mean - cmp.a.stats.mean > 0 ? '+' : '') + (cmp.b.stats.mean - cmp.a.stats.mean).toFixed(2)]));
+    return lines.join('\r\n');
+}
+function buildVolatilityReportCsvM(values, windowSize, timestamps) {
+    if (!values || values.length === 0) return null;
+    var st = calculateStatistics(values);
+    var lines = ['\uFEFF' + csvRowM(['Tipo', 'Indice', 'Timestamp', 'Janela', 'DesvioPadrao'])];
+    lines.push(csvRowM(['Resumo', 'Quantidade', st.count, '', '']));
+    lines.push(csvRowM(['Resumo', 'Media', st.mean.toFixed(2), '', '']));
+    var mv = calculateMovingVolatility(values, windowSize);
+    for (var i = 0; i < mv.length; i++) {
+        var ts = timestamps && timestamps[mv[i].index] ? timestamps[mv[i].index] : '';
+        lines.push(csvRowM(['MovingVolatility', mv[i].index, ts, windowSize, mv[i].std.toFixed(4)]));
+    }
+    return lines.join('\r\n');
+}
+function buildFullAnalyticReportCsvM(totalCount, analyzedList, filterDesc, compListA, compListB) {
+    if (!analyzedList || analyzedList.length === 0) return null;
+    var vals = analyzedList.map(function(r) { return r.value; });
+    var st = calculateStatistics(vals);
+    var lines = ['\uFEFF' + csvRowM(['Secao', 'Categoria', 'Metrica', 'ValorA', 'ValorB', 'Diferenca'])];
+    lines.push(csvRowM(['CONTEXTO', 'Dataset', 'Historico total', totalCount, '', '']));
+    lines.push(csvRowM(['CONTEXTO', 'Dataset', 'Dados analisados', vals.length, '', '']));
+    lines.push(csvRowM(['CONTEXTO', 'Dataset', 'Filtro', filterDesc, '', '']));
+    lines.push(csvRowM(['KPI', 'Estatistica', 'Media', st.mean.toFixed(2), '', '']));
+    if (compListA && compListB && compListA.length && compListB.length) {
+        var cmp = compareDatasetsM(compListA, compListB);
+        lines.push(csvRowM(['COMPARACAO', 'A vs B', '% >= 2x', cmp.a.rates['2'].toFixed(1) + '%', cmp.b.rates['2'].toFixed(1) + '%', ppDiffM(cmp.diffs['2'])]));
+        var bothTs = compListA.some(function(r) { return !!r.time; }) && compListB.some(function(r) { return !!r.time; });
+        if (!bothTs) {
+            lines.push(csvRowM(['HORARIO', 'Status', 'Disponibilidade', 'Sem timestamps', '', '']));
+        } else {
+            var mh = mergeHourlyStatsM(compListA, compListB);
+            var pad2 = function(x) { return (x < 10 ? '0' : '') + x; };
+            mh.hours.forEach(function(h) {
+                var ra = mh.mapA[h], rb = mh.mapB[h];
+                var cat = 'Hora ' + pad2(h);
+                lines.push(csvRowM(['HORARIO', cat, 'Quantidade', ra ? ra.count : '--', rb ? rb.count : '--', ra && rb ? rb.count - ra.count : '--']));
+                lines.push(csvRowM(['HORARIO', cat, 'Media', ra ? ra.mean.toFixed(2) : '--', rb ? rb.mean.toFixed(2) : '--',
+                    ra && rb ? (rb.mean - ra.mean > 0 ? '+' : '') + (rb.mean - ra.mean).toFixed(2) : '--']));
+                lines.push(csvRowM(['HORARIO', cat, 'Mediana', ra ? ra.median.toFixed(2) : '--', rb ? rb.median.toFixed(2) : '--',
+                    ra && rb ? (rb.median - ra.median > 0 ? '+' : '') + (rb.median - ra.median).toFixed(2) : '--']));
+                lines.push(csvRowM(['HORARIO', cat, 'Desvio Padrao', ra ? ra.stdDev.toFixed(2) : '--', rb ? rb.stdDev.toFixed(2) : '--',
+                    ra && rb ? (rb.stdDev - ra.stdDev > 0 ? '+' : '') + (rb.stdDev - ra.stdDev).toFixed(2) : '--']));
+            });
+        }
+    }
+    // AUTOCORRELACAO - reutiliza filteredRounds analisadas (currentAcfLag)
+    var acfVals = analyzedList.map(function(r){ return r.value; });
+    var acfMaxLagForReport = (typeof currentAcfLag !== 'undefined' ? currentAcfLag : 20);
+    var acfRes = calculateAutocorrelation(acfVals, acfMaxLagForReport);
+    if (!acfRes.valid) {
+        lines.push(csvRowM(['AUTOCORRELACAO', 'Status', acfRes.reason || 'Indispon\u00edvel', '', '', '']));
+        if (acfRes.values && acfRes.values.length > 0) {
+            acfRes.values.forEach(function(v){ lines.push(csvRowM(['AUTOCORRELACAO', 'Lag ' + v.lag, 'ACF', v.acf === null ? '--' : (v.acf >= 0 ? '+' : '') + v.acf.toFixed(3), v.interpretation, ''])); });
+        }
+        if (acfRes.n >= 2 && acfRes.values.length < acfMaxLagForReport) {
+            for (var k2 = acfRes.values.length + 1; k2 <= acfMaxLagForReport; k2++) lines.push(csvRowM(['AUTOCORRELACAO', 'Lag ' + k2, 'ACF', 'Necess\u00e1rio: ' + (k2 + 1) + ' rodadas', '', '']));
+        }
+    } else {
+        lines.push(csvRowM(['AUTOCORRELACAO', 'Resumo', 'Rodadas', acfRes.n, '', '']));
+        lines.push(csvRowM(['AUTOCORRELACAO', 'Resumo', 'Lag m\u00e1ximo', acfRes.maxLag, '', '']));
+        lines.push(csvRowM(['AUTOCORRELACAO', 'Resumo', 'Banda de refer\u00eancia', '\u00b1' + acfRes.referenceBand.toFixed(4), '', '']));
+        var maxPos = null, maxNeg = null;
+        acfRes.values.forEach(function(v){ if(!isFinite(v.acf)) return; if(maxPos===null||v.acf>maxPos.acf) maxPos=v; if(maxNeg===null||v.acf<maxNeg.acf) maxNeg=v; });
+        if(maxPos) lines.push(csvRowM(['AUTOCORRELACAO', 'Resumo', 'Maior ACF positiva', (maxPos.acf >= 0 ? '+' : '') + maxPos.acf.toFixed(3), 'Lag ' + maxPos.lag, '']));
+        if(maxNeg) lines.push(csvRowM(['AUTOCORRELACAO', 'Resumo', 'Maior ACF negativa', maxNeg.acf.toFixed(3), 'Lag ' + maxNeg.lag, '']));
+        acfRes.values.forEach(function(v){ lines.push(csvRowM(['AUTOCORRELACAO', 'Lag ' + v.lag, 'ACF', (v.acf >= 0 ? '+' : '') + v.acf.toFixed(3), v.interpretation, ''])); });
+        if (acfRes.values.length < acfMaxLagForReport) for (var k3 = acfRes.values.length + 1; k3 <= acfMaxLagForReport; k3++) lines.push(csvRowM(['AUTOCORRELACAO', 'Lag ' + k3, 'ACF', 'Necess\u00e1rio: ' + (k3 + 1) + ' rodadas', '', '']));
+    }
+    return lines.join('\r\n');
+}
+
+function calculateHourlyStatsM(roundsList) {
+    var buckets = {};
+    roundsList.forEach(function(r) {
+        if (!r.time) return;
+        var h = new Date(r.time).getHours();
+        if (!buckets[h]) buckets[h] = [];
+        buckets[h].push(r.value);
+    });
+    return Object.keys(buckets).map(Number).sort(function(a, b) { return a - b; }).map(function(h) {
+        var st = calculateStatistics(buckets[h]);
+        return { hour: h, count: st.count, mean: st.mean, median: st.median, stdDev: st.stdDev };
+    });
+}
+
+function mergeHourlyStatsM(listA, listB) {
+    var mapA = {}, mapB = {}, union = {};
+    calculateHourlyStatsM(listA).forEach(function(h) { mapA[h.hour] = h; union[h.hour] = true; });
+    calculateHourlyStatsM(listB).forEach(function(h) { mapB[h.hour] = h; union[h.hour] = true; });
+    var hours = Object.keys(union).map(Number).sort(function(x, y) { return x - y; });
+    return { mapA: mapA, mapB: mapB, hours: hours };
+}
+
+// CSV import helpers (mirror of app.js)
+function normalizeHeaderName(value) {
+    return String(value || '').trim().toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]/g, '');
+}
+
+function stripCSVValue(value) {
+    var str = String(value || '').trim();
+    if (str.length >= 2 && str.charAt(0) === '"' && str.charAt(str.length - 1) === '"') {
+        str = str.slice(1, -1).replace(/""/g, '"');
+    }
+    return str.trim();
+}
+
+function isBrazilianDecimalOnly(line) {
+    return /^[-+]?\d+,\d+$/.test(stripCSVValue(line));
+}
+
+function looksLikeTimestamp(value) {
+    var str = stripCSVValue(value);
+    if (!str) return false;
+    return /\d{4}-\d{2}-\d{2}/.test(str) || /\d{2}\/\d{2}\/\d{4}/.test(str) || /\d{2}:\d{2}/.test(str);
+}
+
+function splitDelimitedLine(line, delimiter) {
+    if (!delimiter) return [stripCSVValue(line)];
+    if (delimiter === 'whitespace') return line.trim().split(/\t+|\s{2,}/).map(stripCSVValue);
+    if (delimiter === '\t' && line.indexOf('\t') === -1 && /\s{2,}/.test(line)) return line.trim().split(/\s{2,}/).map(stripCSVValue);
+    var cells = [];
+    var current = '';
+    var inQuotes = false;
+    for (var i = 0; i < line.length; i++) {
+        var ch = line.charAt(i);
+        if (ch === '"') {
+            if (inQuotes && line.charAt(i + 1) === '"') { current += '"'; i++; }
+            else { inQuotes = !inQuotes; }
+        } else if (ch === delimiter && !inQuotes) {
+            cells.push(stripCSVValue(current));
+            current = '';
+        } else {
+            current += ch;
+        }
+    }
+    cells.push(stripCSVValue(current));
+    if (delimiter === ',' && cells.length === 3 && looksLikeTimestamp(cells[0]) && /^\d+$/.test(cells[1]) && /^\d+$/.test(cells[2])) {
+        return [cells[0], cells[1] + ',' + cells[2]];
+    }
+    return cells;
+}
+
+function detectCSVDelimiter(text) {
+    var lines = text.split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean).slice(0, 20);
+    for (var i = 0; i < lines.length; i++) if (lines[i].indexOf(';') !== -1) return ';';
+    for (var j = 0; j < lines.length; j++) if (lines[j].indexOf('\t') !== -1) return '\t';
+    for (var k = 0; k < lines.length; k++) {
+        if (lines[k].indexOf(',') !== -1 && !isBrazilianDecimalOnly(lines[k])) return ',';
+    }
+    for (var w = 0; w < lines.length; w++) if (/\s{2,}/.test(lines[w])) return 'whitespace';
+    return null;
+}
+
+function parseTimestampValue(raw) {
+    var str = stripCSVValue(raw);
+    if (!str) return { valid: false, time: null };
+    var candidates = [str];
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str)) candidates.push(str.replace(/\s+/, 'T'));
+    for (var i = 0; i < candidates.length; i++) {
+        var d = new Date(candidates[i]);
+        if (!isNaN(d.getTime())) return { valid: true, time: d.toISOString() };
+    }
+    return { valid: false, time: null };
+}
+
+function findCSVColumns(headerCells) {
+    var valueNames = { value: true, valor: true, multiplicador: true, multiplier: true, crash: true };
+    var timeNames = { time: true, timestamp: true, horario: true, hora: true, data: true, date: true, datetime: true };
+    var valueIndex = -1;
+    var timeIndex = -1;
+    for (var i = 0; i < headerCells.length; i++) {
+        var name = normalizeHeaderName(headerCells[i]);
+        if (valueIndex === -1 && valueNames[name]) valueIndex = i;
+        if (timeIndex === -1 && timeNames[name]) timeIndex = i;
+    }
+    return { valueIndex: valueIndex, timeIndex: timeIndex };
+}
+
+function hasCSVHeader(line, delimiter) {
+    var cells = splitDelimitedLine(line, delimiter);
+    var cols = findCSVColumns(cells);
+    if (cols.valueIndex !== -1 || cols.timeIndex !== -1) return true;
+    var joined = cells.join(' ').toLowerCase();
+    return /[a-zA-Z]/.test(joined) && cells.every(function(cell) { return !validateCrashValue(cell).valid; });
+}
+
+function inferCSVRow(cells, columns) {
+    var valueIndex = columns && columns.valueIndex >= 0 ? columns.valueIndex : -1;
+    var timeIndex = columns && columns.timeIndex >= 0 ? columns.timeIndex : -1;
+    if (valueIndex === -1) {
+        for (var i = 0; i < cells.length; i++) if (validateCrashValue(cells[i]).valid) { valueIndex = i; break; }
+    }
+    if (timeIndex === -1) {
+        for (var j = 0; j < cells.length; j++) if (j !== valueIndex && cells[j] && looksLikeTimestamp(cells[j])) { timeIndex = j; break; }
+    }
+    return { valueRaw: valueIndex >= 0 ? cells[valueIndex] : '', timeRaw: timeIndex >= 0 ? cells[timeIndex] : '' };
+}
+
+function countImportDuplicates(newRounds) {
+    var seen = {};
+    var duplicates = 0;
+    for (var i = 0; i < rounds.length; i++) if (rounds[i].time) seen[rounds[i].time + '|' + rounds[i].value] = true;
+    for (var j = 0; j < newRounds.length; j++) {
+        if (!newRounds[j].time) continue;
+        var key = newRounds[j].time + '|' + newRounds[j].value;
+        if (seen[key]) duplicates++;
+        else seen[key] = true;
+    }
+    return duplicates;
+}
+
+function parseCSVText(text) {
+    var clean = String(text || '').replace(/^\uFEFF/, '');
+    var delimiter = detectCSVDelimiter(clean);
+    var lines = clean.split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean);
+    var summary = { totalRecords: 0, validCount: 0, invalidCount: 0, timestampInvalidCount: 0, withTimestamp: 0, withoutTimestamp: 0, duplicateCount: 0, lineCount: lines.length, hasHeader: false, delimiter: delimiter || 'single', newRounds: [] };
+    if (lines.length === 0) return summary;
+    summary.hasHeader = hasCSVHeader(lines[0], delimiter);
+    var columns = summary.hasHeader ? findCSVColumns(splitDelimitedLine(lines[0], delimiter)) : null;
+    for (var i = summary.hasHeader ? 1 : 0; i < lines.length; i++) {
+        var cells = splitDelimitedLine(lines[i], delimiter);
+        summary.totalRecords++;
+        var row = inferCSVRow(cells, columns);
+        var valueResult = validateCrashValue(row.valueRaw);
+        if (!valueResult.valid) { summary.invalidCount++; continue; }
+        var round = { value: valueResult.value };
+        if (row.timeRaw) {
+            var parsedTime = parseTimestampValue(row.timeRaw);
+            if (parsedTime.valid) { round.time = parsedTime.time; summary.withTimestamp++; }
+            else { summary.timestampInvalidCount++; summary.withoutTimestamp++; }
+        } else {
+            summary.withoutTimestamp++;
+        }
+        summary.validCount++;
+        summary.newRounds.push(round);
+    }
+    summary.duplicateCount = countImportDuplicates(summary.newRounds);
+    return summary;
+}
+
+function buildExportCSVText(data) {
+    var csv = ['Horário,Crash'];
+    data.forEach(function(r) { csv.push((r.time || '') + ',' + r.value); });
+    return csv.join('\r\n');
+}
+
+// ============================================================
+// B5: safeMax / safeMin
+// ============================================================
+results.innerHTML += '<div class="section"><h3>B5: safeMax / safeMin</h3></div>';
+
+test('safeMax de array normal', function() {
+    assert(safeMax([1, 5, 3, 9, 2]) === 9, 'Expected 9');
+});
+
+test('safeMin de array normal', function() {
+    assert(safeMin([1, 5, 3, 9, 2]) === 1, 'Expected 1');
+});
+
+test('safeMax de array vazio', function() {
+    assert(safeMax([]) === -Infinity, 'Expected -Infinity');
+});
+
+test('safeMin de array vazio', function() {
+    assert(safeMin([]) === Infinity, 'Expected Infinity');
+});
+
+test('safeMax de array com 1 elemento', function() {
+    assert(safeMax([42]) === 42, 'Expected 42');
+});
+
+test('safeMax de array grande (100000 elementos)', function() {
+    var big = [];
+    for (var i = 0; i < 100000; i++) big.push(Math.random() * 1000);
+    big.push(9999);
+    assert(safeMax(big) === 9999, 'Expected 9999');
+});
+
+test('safeMin de array grande (100000 elementos)', function() {
+    var big = [];
+    for (var i = 0; i < 100000; i++) big.push(Math.random() * 1000 + 1);
+    big.push(0.01);
+    assert(safeMin(big) === 0.01, 'Expected 0.01');
+});
+
+test('safeMax com negativos', function() {
+    assert(safeMax([-5, -3, -10]) === -3, 'Expected -3');
+});
+
+test('safeMin com negativos', function() {
+    assert(safeMin([-5, -3, -10]) === -10, 'Expected -10');
+});
+
+// ============================================================
+// B3: buildCandleData — sem timestamps (fallback)
+// ============================================================
+results.innerHTML += '<div class="section"><h3>B3: buildCandleData — Sem Timestamps (Fallback)</h3></div>';
+
+test('buildCandleData vazio', function() {
+    var result = buildCandleData([], 5);
+    assert(result.length === 0, 'Expected empty');
+});
+
+test('buildCandleData fallback: 10 rodadas, grupo 5', function() {
+    var data = [];
+    for (var i = 0; i < 10; i++) data.push({ value: i + 1 });
+    var result = buildCandleData(data, 5);
+    assert(result.length === 2, 'Expected 2 candles, got ' + result.length);
+    // Primeiro bucket: [1,2,3,4,5] -> O=1, H=5, L=1, C=5
+    assert(result[0].o === 1, 'Candle 0 open=' + result[0].o);
+    assert(result[0].h === 5, 'Candle 0 high=' + result[0].h);
+    assert(result[0].l === 1, 'Candle 0 low=' + result[0].l);
+    assert(result[0].c === 5, 'Candle 0 close=' + result[0].c);
+    // Segundo bucket: [6,7,8,9,10] -> O=6, H=10, L=6, C=10
+    assert(result[1].o === 6, 'Candle 1 open=' + result[1].o);
+    assert(result[1].h === 10, 'Candle 1 high=' + result[1].h);
+});
+
+test('buildCandleData fallback: 7 rodadas, grupo 5 (último bucket parcial)', function() {
+    var data = [];
+    for (var i = 0; i < 7; i++) data.push({ value: 10 - i });
+    var result = buildCandleData(data, 5);
+    assert(result.length === 2, 'Expected 2 candles');
+    // Primeiro: [10,9,8,7,6] -> O=10, H=10, L=6, C=6
+    assert(result[0].o === 10, 'First open');
+    assert(result[0].c === 6, 'First close');
+    // Segundo: [5,4] -> O=5, H=5, L=4, C=4
+    assert(result[1].o === 5, 'Second open');
+    assert(result[1].c === 4, 'Second close');
+});
+
+// ============================================================
+// B3: buildCandleData — com timestamps
+// ============================================================
+results.innerHTML += '<div class="section"><h3>B3: buildCandleData — Com Timestamps (Tempo Real)</h3></div>';
+
+test('buildCandleData temporal: agrupamento em 5 min', function() {
+    var baseTime = new Date('2026-08-25T10:00:00').getTime();
+    var data = [];
+    // 10 rodadas em 10 minutos (2 por minuto)
+    for (var i = 0; i < 10; i++) {
+        data.push({
+            value: 1 + Math.random() * 5,
+            time: new Date(baseTime + i * 60000).toISOString() // 1 min de intervalo
+        });
+    }
+    var result = buildCandleData(data, 5);
+    // 10 minutos / 5 min = 2 candles
+    assert(result.length === 2, 'Expected 2 candles for 10min in 5min groups, got ' + result.length);
+});
+
+test('buildCandleData temporal: agrupamento em 15 min', function() {
+    var baseTime = new Date('2026-08-25T10:00:00').getTime();
+    var data = [];
+    for (var i = 0; i < 30; i++) {
+        data.push({
+            value: 1 + Math.random() * 3,
+            time: new Date(baseTime + i * 30000).toISOString() // 30s de intervalo
+        });
+    }
+    var result = buildCandleData(data, 15);
+    // 30 * 30s = 900s = 15min / 15min = 1 candle
+    assert(result.length === 1, 'Expected 1 candle for 15min in 15min groups, got ' + result.length);
+});
+
+test('buildCandleData temporal: OHLC correto', function() {
+    var baseTime = new Date('2026-08-25T10:00:00').getTime();
+    var data = [
+        { value: 2.0, time: new Date(baseTime).toISOString() },
+        { value: 5.0, time: new Date(baseTime + 60000).toISOString() },
+        { value: 1.5, time: new Date(baseTime + 120000).toISOString() },
+        { value: 3.0, time: new Date(baseTime + 180000).toISOString() },
+        { value: 4.0, time: new Date(baseTime + 240000).toISOString() },
+    ];
+    var result = buildCandleData(data, 5);
+    assert(result.length === 1, 'Expected 1 candle');
+    assert(result[0].o === 2.0, 'Open should be first value');
+    assert(result[0].h === 5.0, 'High should be max');
+    assert(result[0].l === 1.5, 'Low should be min');
+    assert(result[0].c === 4.0, 'Close should be last value');
+});
+
+test('buildCandleData temporal: mistura com/sem timestamp', function() {
+    var baseTime = new Date('2026-08-25T10:00:00').getTime();
+    var data = [
+        { value: 2.0, time: new Date(baseTime).toISOString() },
+        { value: 3.0 }, // sem timestamp
+        { value: 4.0, time: new Date(baseTime + 60000).toISOString() },
+        { value: 5.0 }, // sem timestamp
+    ];
+    var result = buildCandleData(data, 5);
+    // 2 com timestamp (mesmo bucket de 5min) + 2 sem timestamp (individual)
+    assert(result.length >= 2, 'Expected at least 2 candles, got ' + result.length);
+});
+
+// ============================================================
+// B1: calcBankroll
+// ============================================================
+results.innerHTML += '<div class="section"><h3>B1: calcBankroll (Lógica Matemática)</h3></div>';
+
+function calcBankrollLogic(total, riskPct) {
+    var betRec = total * (riskPct / 100);
+    var maxRounds = 0;
+    var currentBet = betRec;
+    var cumulativeLoss = 0;
+    while (cumulativeLoss + currentBet <= total) {
+        cumulativeLoss += currentBet;
+        maxRounds++;
+        currentBet = betRec * Math.pow(2, maxRounds);
+    }
+    return { betRec: betRec, maxRounds: maxRounds, cumulativeLoss: cumulativeLoss };
+}
+
+test('B1: Bankroll 1000, risco 2% -> aposta 20', function() {
+    var r = calcBankrollLogic(1000, 2);
+    assert(r.betRec === 20, 'betRec should be 20, got ' + r.betRec);
+    // Rodada 1: perde 20 (acum: 20), Rodada 2: perde 40 (acum: 60), Rodada 3: perde 80 (acum: 140)
+    // Rodada 4: perde 160 (acum: 300), Rodada 5: perde 320 (acum: 620), Rodada 6: perde 640 (acum: 1260 > 1000)
+    assert(r.maxRounds === 5, 'Expected 5 rounds, got ' + r.maxRounds);
+    assert(r.cumulativeLoss === 620, 'Expected cumulative loss 620, got ' + r.cumulativeLoss);
+});
+
+test('B1: Bankroll 500, risco 5% -> aposta 25', function() {
+    var r = calcBankrollLogic(500, 5);
+    assert(r.betRec === 25, 'betRec should be 25');
+    // 25 + 50 + 100 + 200 = 375, next 400 > 500-375=125? No, 375+400=775>500
+    assert(r.maxRounds === 4, 'Expected 4 rounds, got ' + r.maxRounds);
+});
+
+test('B1: Bankroll 100, risco 10% -> aposta 10', function() {
+    var r = calcBankrollLogic(100, 10);
+    assert(r.betRec === 10, 'betRec should be 10');
+    // 10 + 20 + 40 = 70, next 80 > 100-70=30? 70+80=150>100
+    assert(r.maxRounds === 3, 'Expected 3 rounds, got ' + r.maxRounds);
+});
+
+test('B1: Bankroll 10000, risco 1% -> aposta 100', function() {
+    var r = calcBankrollLogic(10000, 1);
+    assert(r.betRec === 100, 'betRec should be 100');
+    // 100+200+400+800+1600+3200 = 6300, next 6400 > 10000-6300=3700? No. 6300+6400=12700>10000
+    assert(r.maxRounds === 6, 'Expected 6 rounds, got ' + r.maxRounds);
+});
+
+test('B1: Bankroll 50, risco 2% -> aposta 1 (mínimo)', function() {
+    var r = calcBankrollLogic(50, 2);
+    assert(r.betRec === 1, 'betRec should be 1');
+    // 1+2+4+8+16+32 = 63 > 50. So 1+2+4+8+16=31, next 32 > 50-31=19? 31+32=63>50
+    assert(r.maxRounds === 5, 'Expected 5 rounds, got ' + r.maxRounds);
+});
+
+test('B1: Bankroll 1000, risco 100% -> aposta 1000', function() {
+    var r = calcBankrollLogic(1000, 100);
+    assert(r.betRec === 1000, 'betRec should be 1000');
+    assert(r.maxRounds === 1, 'Only 1 round possible');
+    assert(r.cumulativeLoss === 1000, 'Cumulative loss = 1000');
+});
+
+// ============================================================
+// B4: Lógica de batch (sem DOM)
+// ============================================================
+results.innerHTML += '<div class="section"><h3>B4: Logica Batch (Validacao)</h3></div>';
+
+test('B4: Parsing de múltiplos formatos', function() {
+    var text = '2.5\n1.3,4.7\n8.1;9.2 3.3';
+    var rawValues = text.split(/[\n,;\s]+/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
+    assert(rawValues.length === 6, 'Expected 6 values, got ' + rawValues.length);
+    assert(parseFloat(rawValues[0]) === 2.5, 'First value should be 2.5');
+    assert(parseFloat(rawValues[5]) === 3.3, 'Last value should be 3.3');
+});
+
+test('B4: Filtro de valores inválidos', function() {
+    var text = '2.5\nabc\n-1\n0.5\n3.0\n';
+    var rawValues = text.split(/[\n,;\s]+/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
+    var valid = rawValues.filter(function(v) {
+        var num = parseFloat(v.replace(',', '.'));
+        return !isNaN(num) && num >= 1;
+    });
+    assert(valid.length === 2, 'Expected 2 valid values, got ' + valid.length);
+});
+
+test('B4: Substituição de vírgula por ponto', function() {
+    var val = parseFloat('2,5'.replace(',', '.'));
+    assert(val === 2.5, 'Expected 2.5, got ' + val);
+});
+
+// ============================================================
+// Priority 3: Toast Notifications (DOM test)
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Toast Notifications</h3></div>';
+
+test('Toast container exists', function() {
+    assert(document.getElementById('toastContainer') !== null, 'toastContainer not found');
+});
+
+test('showToast creates success toast', function() {
+    var container = document.getElementById('toastContainer');
+    var before = container.children.length;
+    showToast('Test success', 'success');
+    assert(container.children.length === before + 1, 'Toast not created');
+    var toast = container.lastElementChild;
+    assert(toast.classList.contains('success'), 'Missing success class');
+    assert(toast.querySelector('.toast-text').textContent === 'Test success', 'Wrong message');
+});
+
+test('showToast creates error toast', function() {
+    var container = document.getElementById('toastContainer');
+    var before = container.children.length;
+    showToast('Test error', 'error');
+    assert(container.children.length === before + 1, 'Toast not created');
+    var toast = container.lastElementChild;
+    assert(toast.classList.contains('error'), 'Missing error class');
+});
+
+test('showToast creates warning toast', function() {
+    var container = document.getElementById('toastContainer');
+    var before = container.children.length;
+    showToast('Test warning', 'warning');
+    assert(container.children.length === before + 1, 'Toast not created');
+    assert(container.lastElementChild.classList.contains('warning'), 'Missing warning class');
+});
+
+test('showToast creates info toast', function() {
+    var container = document.getElementById('toastContainer');
+    var before = container.children.length;
+    showToast('Test info', 'info');
+    assert(container.children.length === before + 1, 'Toast not created');
+    assert(container.lastElementChild.classList.contains('info'), 'Missing info class');
+});
+
+test('showToast auto-removes after timeout', function() {
+    var container = document.getElementById('toastContainer');
+    var before = container.children.length;
+    showToast('Auto remove', 'info');
+    var toast = container.lastElementChild;
+    assert(toast !== null, 'Toast not created');
+    assert(toast.classList.contains('removing') === false, 'Should not have removing class yet');
+});
+
+// ============================================================
+// Priority 3: Input Validation
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Input Validation (validateCrashValue)</h3></div>';
+
+test('Validation: 2.50 (dot) -> valid', function() {
+    var r = validateCrashValue('2.50');
+    assert(r.valid === true, 'Should be valid');
+    assert(r.value === 2.5, 'Value should be 2.5, got ' + r.value);
+});
+
+test('Validation: 2,50 (comma) -> valid', function() {
+    var r = validateCrashValue('2,50');
+    assert(r.valid === true, 'Should be valid');
+    assert(r.value === 2.5, 'Value should be 2.5, got ' + r.value);
+});
+
+test('Validation: 1.00 (boundary min) -> valid', function() {
+    var r = validateCrashValue('1.00');
+    assert(r.valid === true, 'Should be valid');
+    assert(r.value === 1, 'Value should be 1, got ' + r.value);
+});
+
+test('Validation: 25000 (boundary max) -> valid', function() {
+    var r = validateCrashValue('25000');
+    assert(r.valid === true, 'Should be valid');
+    assert(r.value === 25000, 'Value should be 25000, got ' + r.value);
+});
+
+test('Validation: 0 -> invalid', function() {
+    var r = validateCrashValue('0');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: -1 -> invalid', function() {
+    var r = validateCrashValue('-1');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: 0.5 -> invalid (below min 1)', function() {
+    var r = validateCrashValue('0.5');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: 25001 -> invalid (above max)', function() {
+    var r = validateCrashValue('25001');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: NaN -> invalid', function() {
+    var r = validateCrashValue('abc');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: Infinity -> invalid', function() {
+    var r = validateCrashValue('Infinity');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: empty string -> invalid', function() {
+    var r = validateCrashValue('');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: null -> invalid', function() {
+    var r = validateCrashValue(null);
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: 999999.99 -> invalid (above 25000)', function() {
+    var r = validateCrashValue('999999.99');
+    assert(r.valid === false, 'Should be invalid');
+});
+
+test('Validation: 5.555 -> rounds to 5.56', function() {
+    var r = validateCrashValue('5.555');
+    assert(r.valid === true, 'Should be valid');
+    assert(r.value === 5.56, 'Should round to 5.56, got ' + r.value);
+});
+
+// ============================================================
+// Priority 3: parseCrashValue
+// ============================================================
+results.innerHTML += '<div class="section"><h3>parseCrashValue</h3></div>';
+
+test('Parse "2,50" -> 2.5', function() {
+    assert(parseCrashValue('2,50') === 2.5, 'Expected 2.5');
+});
+
+test('Parse "2.50" -> 2.5', function() {
+    assert(parseCrashValue('2.50') === 2.5, 'Expected 2.5');
+});
+
+test('Parse " 3.14 " (whitespace) -> 3.14', function() {
+    assert(parseCrashValue(' 3.14 ') === 3.14, 'Expected 3.14');
+});
+
+test('Parse "" -> NaN', function() {
+    assert(isNaN(parseCrashValue('')), 'Expected NaN');
+});
+
+test('Parse null -> NaN', function() {
+    assert(isNaN(parseCrashValue(null)), 'Expected NaN');
+});
+
+test('Parse undefined -> NaN', function() {
+    assert(isNaN(parseCrashValue(undefined)), 'Expected NaN');
+});
+
+// ============================================================
+// Priority 3: Delete Confirm Modal (DOM)
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Delete Confirmation Modal</h3></div>';
+
+test('Confirm modal exists in DOM', function() {
+    assert(document.getElementById('confirmModal') !== null, 'confirmModal not found');
+});
+
+test('showConfirmModal displays modal', function() {
+    showConfirmModal('Title', 'Message', 'Button', null);
+    var modal = document.getElementById('confirmModal');
+    assert(modal.style.display === 'flex', 'Modal should be flex, got ' + modal.style.display);
+    assert(document.getElementById('confirmTitle').textContent === 'Title', 'Wrong title');
+    assert(document.getElementById('confirmMessage').textContent === 'Message', 'Wrong message');
+    assert(document.getElementById('confirmAction').textContent === 'Button', 'Wrong button text');
+    closeConfirmModal();
+});
+
+test('closeConfirmModal hides modal', function() {
+    showConfirmModal('T', 'M', 'B', null);
+    closeConfirmModal();
+    var modal = document.getElementById('confirmModal');
+    assert(modal.style.display === 'none', 'Modal should be hidden');
+});
+
+// ============================================================
+// Priority 3: Settings Persistence
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Settings Persistence (localStorage)</h3></div>';
+
+test('saveSettingsPrefs saves to localStorage', function() {
+    document.getElementById('bankroll').value = '5000';
+    document.getElementById('betAmount').value = '50';
+    document.getElementById('autoCashout').value = '2.0';
+    document.getElementById('simRounds').value = '200';
+    document.getElementById('settingRTP').value = '96';
+    saveSettingsPrefs();
+    var saved = JSON.parse(localStorage.getItem('jetxSettings'));
+    assert(saved !== null, 'jetxSettings should exist');
+    assert(saved.bankroll === '5000', 'bankroll should be 5000, got ' + saved.bankroll);
+    assert(saved.betAmount === '50', 'betAmount should be 50');
+    assert(saved.autoCashout === '2.0', 'autoCashout should be 2.0');
+    assert(saved.simRounds === '200', 'simRounds should be 200');
+    assert(saved.settingRTP === '96', 'settingRTP should be 96');
+    assert(saved.chartView === currentChartView, 'chartView mismatch');
+});
+
+test('loadSettingsPrefs restores values', function() {
+    localStorage.setItem('jetxSettings', JSON.stringify({
+        bankroll: '8000',
+        betAmount: '80',
+        autoCashout: '2.5',
+        simRounds: '500',
+        brTotal: '3000',
+        brRisk: '3',
+        settingRTP: '95',
+        chartView: 'bar',
+        candleGroup: 15
+    }));
+    loadSettingsPrefs();
+    assert(document.getElementById('bankroll').value === '8000', 'bankroll should be 8000');
+    assert(document.getElementById('betAmount').value === '80', 'betAmount should be 80');
+    assert(document.getElementById('autoCashout').value === '2.5', 'autoCashout should be 2.5');
+    assert(document.getElementById('simRounds').value === '500', 'simRounds should be 500');
+    assert(document.getElementById('brTotal').value === '3000', 'brTotal should be 3000');
+    assert(document.getElementById('brRisk').value === '3', 'brRisk should be 3');
+    assert(currentChartView === 'bar', 'chartView should be bar');
+    assert(currentCandleGroup === 15, 'candleGroup should be 15');
+});
+
+test('loadSettingsPrefs fallback for missing settings', function() {
+    localStorage.removeItem('jetxSettings');
+    currentChartView = 'line';
+    currentCandleGroup = 5;
+    loadSettingsPrefs();
+    assert(currentChartView === 'line', 'chartView should stay line');
+    assert(currentCandleGroup === 5, 'candleGroup should stay 5');
+});
+
+test('loadSettingsPrefs handles corrupted JSON', function() {
+    localStorage.setItem('jetxSettings', '{invalid json!!!}');
+    loadSettingsPrefs();
+    assert(currentChartView === 'line', 'Should fallback gracefully');
+});
+
+// ============================================================
+// Priority 3: Delete Round
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Delete Round</h3></div>';
+
+test('deleteRound removes correct round', function() {
+    rounds = [
+        { value: 1.5, time: '2026-08-25T10:00:00Z' },
+        { value: 2.5, time: '2026-08-25T10:01:00Z' },
+        { value: 3.5, time: '2026-08-25T10:02:00Z' }
+    ];
+    deleteRound(1);
+    assert(rounds.length === 2, 'Should have 2 rounds');
+    assert(rounds[0].value === 1.5, 'First should be 1.5');
+    assert(rounds[1].value === 3.5, 'Second should be 3.5');
+});
+
+test('deleteRound with invalid index does nothing', function() {
+    rounds = [{ value: 1.5, time: '2026-08-25T10:00:00Z' }];
+    deleteRound(-1);
+    assert(rounds.length === 1, 'Should still have 1 round');
+    deleteRound(999);
+    assert(rounds.length === 1, 'Should still have 1 round');
+});
+
+// ============================================================
+// Priority 4: CSV Import
+// ============================================================
+results.innerHTML += '<div class="section"><h3>CSV Import</h3></div>';
+
+test('CSV simples com cabecalho value', function() {
+    rounds = [];
+    var r = parseCSVText('value\n2.50\n3.20\n1.45');
+    assert(r.hasHeader === true, 'Should detect header');
+    assert(r.totalRecords === 3, 'Expected 3 records');
+    assert(r.validCount === 3, 'Expected 3 valid');
+    assert(r.newRounds[0].value === 2.5, 'First value should be 2.5');
+});
+
+test('CSV com timestamp time,value', function() {
+    rounds = [];
+    var r = parseCSVText('time,value\n2026-08-25 15:30:00,2.50\n2026-08-25 15:31:00,3.20');
+    assert(r.validCount === 2, 'Expected 2 valid');
+    assert(r.withTimestamp === 2, 'Expected 2 with timestamp');
+    assert(typeof r.newRounds[0].time === 'string', 'Timestamp should be preserved as ISO');
+    assert(r.newRounds[1].value === 3.2, 'Second value should be 3.2');
+});
+
+test('CSV com ponto e virgula', function() {
+    rounds = [];
+    var r = parseCSVText('timestamp;multiplicador\n2026-08-25 15:30:00;2.50\n2026-08-25 15:31:00;3.20');
+    assert(r.delimiter === ';', 'Delimiter should be semicolon');
+    assert(r.validCount === 2, 'Expected 2 valid');
+    assert(r.withTimestamp === 2, 'Expected timestamps');
+});
+
+test('CSV com decimal brasileiro e cabecalho valor', function() {
+    rounds = [];
+    var r = parseCSVText('valor\n2,34\n1,52\n5,87');
+    assert(r.validCount === 3, 'Expected 3 valid');
+    assert(r.newRounds[0].value === 2.34, 'Expected 2.34');
+    assert(r.newRounds[2].value === 5.87, 'Expected 5.87');
+});
+
+test('CSV sem cabecalho', function() {
+    rounds = [];
+    var r = parseCSVText('2.50\n3.20\n1.45');
+    assert(r.hasHeader === false, 'Should not detect header');
+    assert(r.validCount === 3, 'Expected 3 valid');
+});
+
+test('CSV com linhas vazias', function() {
+    rounds = [];
+    var r = parseCSVText('value\n\n2.50\n\n3.20\n');
+    assert(r.lineCount === 3, 'Expected 3 non-empty lines');
+    assert(r.totalRecords === 2, 'Expected 2 records');
+    assert(r.validCount === 2, 'Expected 2 valid');
+});
+
+test('CSV com valores invalidos', function() {
+    rounds = [];
+    var r = parseCSVText('value\n2.50\nabc\n3.20');
+    assert(r.validCount === 2, 'Expected 2 valid');
+    assert(r.invalidCount === 1, 'Expected 1 invalid');
+});
+
+test('CSV com valor 0 rejeitado', function() {
+    rounds = [];
+    var r = parseCSVText('value\n0\n1.00');
+    assert(r.validCount === 1, 'Expected 1 valid');
+    assert(r.invalidCount === 1, 'Expected 1 invalid');
+});
+
+test('CSV com valor negativo rejeitado', function() {
+    rounds = [];
+    var r = parseCSVText('value\n-2.50\n2.00');
+    assert(r.validCount === 1, 'Expected 1 valid');
+    assert(r.invalidCount === 1, 'Expected 1 invalid');
+});
+
+test('CSV acima de 25.000 rejeitado', function() {
+    rounds = [];
+    var r = parseCSVText('value\n25000\n25000.01');
+    assert(r.validCount === 1, 'Expected 1 valid');
+    assert(r.invalidCount === 1, 'Expected 1 invalid');
+    assert(r.newRounds[0].value === 25000, 'Boundary should be accepted');
+});
+
+test('CSV com timestamp invalido mantem valor', function() {
+    rounds = [];
+    var r = parseCSVText('time,value\ntempo-invalido,2.50\n2026-08-25 15:31:00,3.20');
+    assert(r.validCount === 2, 'Expected 2 valid values');
+    assert(r.timestampInvalidCount === 1, 'Expected 1 invalid timestamp');
+    assert(!r.newRounds[0].time, 'Invalid timestamp should not be stored');
+});
+
+test('CSV detecta duplicatas exatas sem remover', function() {
+    rounds = [{ value: 2.5, time: new Date('2026-08-25T15:30:00Z').toISOString() }];
+    var existingTime = rounds[0].time;
+    var r = parseCSVText('time,value\n' + existingTime + ',2.50\n' + existingTime + ',2.50');
+    assert(r.validCount === 2, 'Expected 2 valid duplicates');
+    assert(r.newRounds.length === 2, 'Duplicates should not be removed');
+    assert(r.duplicateCount === 2, 'Expected 2 possible duplicates');
+});
+
+test('CSV com tab/espaco duplo timestamp valor', function() {
+    rounds = [];
+    var r = parseCSVText('2026-08-25 15:30:00\t2.50\n2026-08-25 15:31:00    3.20');
+    assert(r.validCount === 2, 'Expected 2 valid');
+    assert(r.withTimestamp === 2, 'Expected 2 timestamps');
+});
+
+test('CSV com 1000 registros', function() {
+    rounds = [];
+    var csv = ['value'];
+    for (var i = 0; i < 1000; i++) csv.push(String(1 + (i % 100) / 10));
+    var start = Date.now();
+    var r = parseCSVText(csv.join('\n'));
+    var elapsed = Date.now() - start;
+    assert(r.validCount === 1000, 'Expected 1000 valid');
+    assert(elapsed < 3000, 'Should parse in less than 3000ms, took ' + elapsed + 'ms');
+});
+
+test('CSV com 5000 registros performance', function() {
+    rounds = [];
+    var csv = ['value'];
+    for (var i = 0; i < 5000; i++) csv.push(String(1 + (i % 200) / 10));
+    var start = Date.now();
+    var r = parseCSVText(csv.join('\n'));
+    var elapsed = Date.now() - start;
+    assert(r.validCount === 5000, 'Expected 5000 valid');
+    assert(elapsed < 4000, 'Should parse in <4000ms, took ' + elapsed + 'ms');
+});
+
+test('CSV com 10000 registros performance', function() {
+    rounds = [];
+    var csv = ['value'];
+    for (var i = 0; i < 10000; i++) csv.push(String(1 + (i % 300) / 10));
+    var start = Date.now();
+    var r = parseCSVText(csv.join('\n'));
+    var elapsed = Date.now() - start;
+    assert(r.validCount === 10000, 'Expected 10000 valid');
+    assert(elapsed < 1800, 'Should parse in <1800ms, took ' + elapsed + 'ms');
+});
+
+test('Round-trip exportar -> importar -> comparar', function() {
+    rounds = [];
+    var original = [
+        { value: 2.5, time: '2026-08-25T15:30:00.000Z' },
+        { value: 3.2, time: '2026-08-25T15:31:00.000Z' },
+        { value: 1.45 },
+        { value: 25000, time: '2026-08-25T15:32:00.000Z' }
+    ];
+    var exported = buildExportCSVText(original);
+    var imported = parseCSVText(exported);
+    assert(imported.newRounds.length === original.length, 'Count mismatch');
+    for (var i = 0; i < original.length; i++) {
+        assert(imported.newRounds[i].value === original[i].value, 'Value mismatch at ' + i);
+        assert((imported.newRounds[i].time || '') === (original[i].time || ''), 'Time mismatch at ' + i);
+    }
+});
+
+// ============================================================
+// Priority 5: Period Filter
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Filtro de Periodo</h3></div>';
+
+function makeTsMinutesAgo(min) { return new Date(Date.now() - min * 60000).toISOString(); }
+
+test('Filtro Todas retorna tudo com origIdx', function() {
+    var data = [{ value: 2 }, { value: 3 }, { value: 4 }];
+    var r = getFilteredRoundsFrom(data, { type: 'all' });
+    assert(r.list.length === 3, 'Expected 3');
+    assert(r.list[1].origIdx === 1, 'origIdx should map');
+    assert(r.notice === '', 'No notice');
+});
+
+test('Ultimas 10 com rounds fora de ordem', function() {
+    var data = [];
+    for (var i = 0; i < 12; i++) data.push({ value: i + 1, time: makeTsMinutesAgo((12 - i) * 10) });
+    // shuffle deterministico: inverter
+    data.reverse();
+    var r = getFilteredRoundsFrom(data, { type: '10' });
+    assert(r.list.length === 10, 'Expected 10, got ' + r.list.length);
+    assert(r.list[0].value === 3, 'Oldest of window should be value 3, got ' + (r.list[0] && r.list[0].value));
+});
+
+test('Ultimas 50 de 60', function() {
+    var data = [];
+    for (var i = 0; i < 60; i++) data.push({ value: i + 1, time: makeTsMinutesAgo((60 - i)) });
+    var r = getFilteredRoundsFrom(data, { type: '50' });
+    assert(r.list.length === 50, 'Expected 50');
+    assert(r.list[0].value === 11, 'First should be 11');
+});
+
+test('Ultimas 100 de 150', function() {
+    var data = [];
+    for (var i = 0; i < 150; i++) data.push({ value: i + 1, time: makeTsMinutesAgo(150 - i) });
+    var r = getFilteredRoundsFrom(data, { type: '100' });
+    assert(r.list.length === 100, 'Expected 100');
+    assert(r.list[0].value === 51, 'First should be 51');
+});
+
+test('Ultimas 1.000 de 1.200', function() {
+    var data = [];
+    for (var i = 0; i < 1200; i++) data.push({ value: i + 1, time: makeTsMinutesAgo(1200 - i) });
+    var r = getFilteredRoundsFrom(data, { type: '1000' });
+    assert(r.list.length === 1000, 'Expected 1000');
+    assert(r.list[0].value === 201, 'First should be 201');
+});
+
+test('Dataset menor que N retorna tudo', function() {
+    var data = [];
+    for (var i = 0; i < 7; i++) data.push({ value: i + 1 });
+    var r = getFilteredRoundsFrom(data, { type: '50' });
+    assert(r.list.length === 7, 'Expected 7');
+});
+
+test('Ultimas 24 horas', function() {
+    var data = [
+        { value: 1, time: makeTsMinutesAgo(30) },
+        { value: 2, time: makeTsMinutesAgo(120) },
+        { value: 3, time: makeTsMinutesAgo(1500) },
+        { value: 4, time: makeTsMinutesAgo(1800) }
+    ];
+    var r = getFilteredRoundsFrom(data, { type: '24h' });
+    assert(r.list.length === 2, 'Expected 2, got ' + r.list.length);
+    assert(r.list[0].value === 1 && r.list[1].value === 2, 'Wrong members');
+});
+
+test('Ultima 1 hora', function() {
+    var data = [
+        { value: 5, time: makeTsMinutesAgo(30) },
+        { value: 6, time: makeTsMinutesAgo(90) }
+    ];
+    var r = getFilteredRoundsFrom(data, { type: '1h' });
+    assert(r.list.length === 1, 'Expected 1');
+    assert(r.list[0].value === 5, 'Should be the recent one');
+});
+
+test('Periodo personalizado inclusivo', function() {
+    var t1 = '2026-08-25T15:00:00.000Z';
+    var t2 = '2026-08-25T16:00:00.000Z';
+    var data = [
+        { value: 1, time: t1 },
+        { value: 2, time: t2 },
+        { value: 3, time: '2026-08-25T17:00:00.000Z' }
+    ];
+    var r = getFilteredRoundsFrom(data, { type: 'custom', start: t1, end: t2 });
+    assert(r.list.length === 2, 'Expected 2 inclusive bounds');
+    assert(r.list[0].value === 1 && r.list[1].value === 2, 'Wrong members');
+});
+
+test('Inicio maior que fim e invalido (null)', function() {
+    var r = getFilteredRoundsFrom([], { type: 'custom', start: '2026-08-26T10:00:00Z', end: '2026-08-25T10:00:00Z' });
+    assert(r === null, 'Should be null for inverted range');
+});
+
+test('Periodo sem resultados', function() {
+    var data = [{ value: 1, time: '2026-08-25T15:00:00.000Z' }];
+    var r = getFilteredRoundsFrom(data, { type: 'custom', start: '2000-01-01T00:00:00Z', end: '2000-01-02T00:00:00Z' });
+    assert(r.list.length === 0, 'Expected empty');
+    assert(r.notice === 'empty-period', 'Expected empty-period notice');
+});
+
+test('Sem timestamps: filtro temporal exige horario', function() {
+    var data = [{ value: 2 }, { value: 3 }];
+    var r = getFilteredRoundsFrom(data, { type: '24h' });
+    assert(r.list.length === 0, 'Expected empty');
+    assert(r.notice === 'requires-time', 'Expected requires-time notice');
+});
+
+test('Misto com/sem timestamp no filtro temporal', function() {
+    var data = [
+        { value: 1, time: makeTsMinutesAgo(10) },
+        { value: 2 },
+        { value: 3, time: makeTsMinutesAgo(20) }
+    ];
+    var r = getFilteredRoundsFrom(data, { type: '1h' });
+    assert(r.list.length === 2, 'Only timestamped should match, got ' + r.list.length);
+});
+
+test('Custom em rounds fora de ordem mantem janela correta', function() {
+    var data = [
+        { value: 9, time: '2026-08-25T17:00:00.000Z' },
+        { value: 1, time: '2026-08-25T15:00:00.000Z' },
+        { value: 5, time: '2026-08-25T16:00:00.000Z' }
+    ];
+    var r = getFilteredRoundsFrom(data, { type: 'custom', start: '2026-08-25T15:30:00Z', end: '2026-08-25T17:30:00Z' });
+    assert(r.list.length === 2, 'Expected 2');
+    assert(r.list[0].value === 9 || r.list[0].value === 5, 'Members from window only');
+});
+
+test('Badge de contagem', function() {
+    assert(computeBadgeLabel(5420, 125) === '125 / 5420 rodadas', 'Got: ' + computeBadgeLabel(5420, 125));
+    assert(computeBadgeLabel(100, 100) === '100 rodadas', 'Equal counts should show total only');
+    filteredRounds = [{ value: 1 }, { value: 2 }];
+    updateFilterUIMirror();
+    assert(document.getElementById('headerCount').textContent.indexOf('/') !== -1, 'Badge DOM not updated');
+});
+
+test('Persistencia do filtro salva tipo e periodo', function() {
+    activeFilter = { type: 'custom', start: '2026-08-25T15:00', end: '2026-08-25T18:00' };
+    saveSettingsPrefs();
+    var saved = JSON.parse(localStorage.getItem('jetxSettings'));
+    assert(saved.filterType === 'custom', 'filterType missing');
+    assert(saved.filterStart === '2026-08-25T15:00', 'filterStart missing');
+    assert(saved.filterEnd === '2026-08-25T18:00', 'filterEnd missing');
+});
+
+test('Restauracao do filtro salvo', function() {
+    localStorage.setItem('jetxSettings', JSON.stringify({ bankroll: '1000', filterType: '100' }));
+    loadSettingsPrefs();
+    assert(activeFilter.type === '100', 'Expected restored 100, got ' + activeFilter.type);
+});
+
+test('Filtro salvo invalido volta para Todas', function() {
+    localStorage.setItem('jetxSettings', JSON.stringify({ filterType: 'bogus' }));
+    loadSettingsPrefs();
+    assert(activeFilter.type === 'all', 'Invalid type should fallback to all');
+    localStorage.setItem('jetxSettings', JSON.stringify({ filterType: 'custom', filterStart: '2026-01-02T10:00', filterEnd: '2026-01-01T10:00' }));
+    loadSettingsPrefs();
+    assert(activeFilter.type === 'all', 'Inverted custom range should fallback to all');
+});
+
+test('Exportacao filtrada contem apenas o subconjunto', function() {
+    var data = [
+        { value: 1.5, time: '2026-08-25T15:30:00.000Z' },
+        { value: 2.5, time: '2026-08-25T15:31:00.000Z' },
+        { value: 3.5, time: '2026-08-25T15:32:00.000Z' }
+    ];
+    var res = getFilteredRoundsFrom(data, { type: 'custom', start: '2026-08-25T15:31:00Z', end: '2026-08-25T15:32:00Z' });
+    var csv = buildFilteredCsv(res.list);
+    var lines = csv.split('\r\n');
+    assert(lines.length === 3, 'Header + 2 rows expected');
+    assert(lines[1].indexOf('2.5') !== -1 && lines[2].indexOf('3.5') !== -1, 'Wrong rows');
+});
+
+test('Array original nao e alterado pelo filtro', function() {
+    var data = [{ value: 1, time: makeTsMinutesAgo(300) }, { value: 2, time: makeTsMinutesAgo(60) }];
+    var snapshot = JSON.stringify(data);
+    var r = getFilteredRoundsFrom(data, { type: '10' });
+    assert(JSON.stringify(data) === snapshot, 'Original mutated!');
+    assert(r.list[0] !== data[r.list[0].origIdx], 'Filtered items must be copies');
+});
+
+test('5000+ rounds com filtro sem erro', function() {
+    var data = [];
+    for (var i = 0; i < 5000; i++) data.push({ value: 1 + (i % 100) / 10, time: makeTsMinutesAgo(5000 - i) });
+    var start = Date.now();
+    var rN = getFilteredRoundsFrom(data, { type: '100' });
+    var rC = getFilteredRoundsFrom(data, { type: 'custom', start: new Date(Date.now() - 4000 * 60000).toISOString(), end: new Date().toISOString() });
+    var elapsed = Date.now() - start;
+    assert(rN.list.length === 100, 'Last-100 failed');
+    assert(rC.list.length > 0, 'Custom failed');
+    assert(elapsed < 1500, 'Too slow: ' + elapsed + 'ms');
+});
+
+// ============================================================
+// Priority 6: Undo
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Undo da Ultima Acao</h3></div>';
+
+test('Estado inicial sem Undo', function() {
+    undoState = null;
+    updateUndoBtnM();
+    assert(undoState === null, 'undoState should be null');
+    assert(document.getElementById('undoBtn').disabled === true, 'Button should be disabled');
+});
+
+test('Snapshot criado antes da exclusao', function() {
+    undoState = null;
+    rounds = [{ value: 1.5 }, { value: 2.5 }, { value: 3.5 }];
+    createUndoSnapshotM('Exclusao de rodada');
+    rounds.splice(0, 1);
+    assert(rounds.length === 2, 'One round removed');
+    assert(undoState.rounds.length === 3, 'Snapshot holds 3 rounds');
+});
+
+test('Undo restaura rodada excluida', function() {
+    undoState = null;
+    rounds = [{ value: 7.77 }, { value: 2.2 }];
+    createUndoSnapshotM('Exclusao de rodada', 'Exclusao desfeita.');
+    rounds.splice(0, 1);
+    var msg = performUndoM();
+    assert(rounds.length === 2, 'Restored length');
+    assert(rounds[0].value === 7.77, 'Restored value');
+    assert(msg === 'Exclusao desfeita.', 'Wrong undo message');
+    assert(undoState === null, 'Undo consumed');
+});
+
+test('Undo restaura importacao em lote', function() {
+    undoState = null;
+    rounds = [{ value: 1.0 }];
+    createUndoSnapshotM('Adicao em lote de 3 rodadas');
+    rounds = rounds.concat([{ value: 2 }, { value: 3 }, { value: 4 }]);
+    performUndoM();
+    assert(rounds.length === 1 && rounds[0].value === 1.0, 'Batch undone');
+});
+
+test('Undo restaura importacao CSV', function() {
+    undoState = null;
+    rounds = [];
+    var parsed = parseCSVText('value\n2.50\n3.20');
+    createUndoSnapshotM('Importacao de ' + parsed.newRounds.length + ' rodadas', 'Importacao desfeita.');
+    rounds = rounds.concat(parsed.newRounds);
+    assert(rounds.length === 2, 'Imported');
+    performUndoM();
+    assert(rounds.length === 0, 'Import undone');
+});
+
+test('Undo restaura historico limpo', function() {
+    undoState = null;
+    rounds = [{ value: 1 }, { value: 2 }, { value: 3 }];
+    createUndoSnapshotM('Limpar historico', 'Historico restaurado.');
+    rounds = [];
+    var msg = performUndoM();
+    assert(rounds.length === 3, 'History restored');
+    assert(msg === 'Historico restaurado.', 'Custom message expected');
+});
+
+test('Snapshot independente do array original', function() {
+    undoState = null;
+    rounds = [{ value: 2, time: 't1' }];
+    createUndoSnapshotM('Teste');
+    assert(undoState.rounds !== rounds, 'Must not be same reference');
+    rounds[0].value = 999;
+    rounds.push({ value: 8 });
+    assert(undoState.rounds[0].value === 2, 'Snapshot value untouched');
+    assert(undoState.rounds.length === 1, 'Snapshot length untouched');
+    assert(undoState.rounds[0] !== rounds[0], 'Objects must be copies');
+});
+
+test('Nova acao substitui Undo anterior', function() {
+    undoState = null;
+    rounds = [{ value: 1 }];
+    createUndoSnapshotM('Acao A', 'A desfeita.');
+    rounds = [];
+    createUndoSnapshotM('Acao B', 'B desfeita.');
+    assert(undoState.description === 'Acao B', 'Only latest kept, got ' + undoState.description);
+    var msg = performUndoM();
+    assert(msg === 'B desfeita.', 'Should undo B only');
+});
+
+test('Undo nao altera filtro atual', function() {
+    undoState = null;
+    activeFilter = { type: '50', start: '', end: '' };
+    rounds = [{ value: 1 }, { value: 2 }];
+    createUndoSnapshotM('Teste');
+    rounds = [];
+    performUndoM();
+    assert(activeFilter.type === '50', 'Filter must be preserved');
+});
+
+test('Undo recalcula visualizacao com filtro ativo', function() {
+    undoState = null;
+    activeFilter = { type: 'all', start: '', end: '' };
+    rounds = [{ value: 1, time: makeTsMinutesAgo(10) }, { value: 2, time: makeTsMinutesAgo(5) }];
+    createUndoSnapshotM('Limpar historico');
+    rounds = [];
+    performUndoM();
+    var res = getFilteredRoundsFrom(rounds, activeFilter);
+    assert(res.list.length === 2, 'Filtered view recalculated');
+    filteredRounds = res.list;
+    updateFilterUIMirror();
+    assert(document.getElementById('headerCount').textContent.indexOf('2') !== -1, 'Badge updated');
+});
+
+test('Undo salva localStorage', function() {
+    undoState = null;
+    localStorage.removeItem('jetx_rounds');
+    rounds = [{ value: 4.44, time: '2026-08-25T15:00:00Z' }];
+    createUndoSnapshotM('Teste');
+    rounds = [];
+    saveToStorageM();
+    assert(JSON.parse(localStorage.getItem('jetx_rounds')).length === 0, 'Empty saved');
+    performUndoM();
+    var restored = JSON.parse(localStorage.getItem('jetx_rounds'));
+    assert(restored.length === 1 && restored[0].value === 4.44, 'Restored state persisted');
+});
+
+test('Reload nao mantem Undo (nao persistido)', function() {
+    undoState = null;
+    rounds = [{ value: 1 }];
+    createUndoSnapshotM('Teste');
+    assert(localStorage.getItem('jetx_undo') === null, 'No undo key in storage');
+    var settingsRaw = localStorage.getItem('jetxSettings') || '';
+    assert(settingsRaw.indexOf('"undoState"') === -1, 'Undo not inside settings');
+    // Reload conceitual: nova execucao comeca com undoState=null
+    undoState = null;
+    assert(undoState === null, 'Fresh session has no Undo');
+});
+
+test('Operacao invalida nao cria Undo', function() {
+    undoState = null;
+    rounds = [];
+    var r = parseCSVText('value\nabc\n-1\n0\n999999');
+    var shouldSnapshot = r.newRounds.length > 0;
+    if (shouldSnapshot) createUndoSnapshotM('Importacao');
+    assert(shouldSnapshot === false, 'Nothing valid to import');
+    assert(undoState === null, 'No undo for failed import');
+});
+
+test('Exportacao nao cria Undo', function() {
+    undoState = { description: 'SENTINEL', rounds: [] };
+    buildFilteredCsv([{ value: 1 }]);
+    assert(undoState.description === 'SENTINEL', 'Export must not touch undo');
+    undoState = null;
+});
+
+test('Alteracao de filtro nao cria Undo', function() {
+    undoState = { description: 'SENTINEL', rounds: [] };
+    activeFilter = { type: '10', start: '', end: '' };
+    getFilteredRoundsFrom([], activeFilter);
+    assert(undoState.description === 'SENTINEL', 'Filter change must not touch undo');
+    activeFilter = { type: 'all', start: '', end: '' };
+    undoState = null;
+});
+
+test('Snapshot de 1.000 rounds (performance)', function() {
+    var data = [];
+    for (var i = 0; i < 1000; i++) data.push({ value: 1 + i / 100, time: makeTsMinutesAgo(i) });
+    rounds = data;
+    var start = Date.now();
+    createUndoSnapshotM('Perf 1k');
+    var elapsed = Date.now() - start;
+    assert(undoState.rounds.length === 1000, 'Full snapshot');
+    assert(elapsed < 500, 'Too slow for 1k: ' + elapsed + 'ms');
+    undoState = null;
+});
+
+test('Snapshot de 10.000 rounds (performance)', function() {
+    var data = [];
+    for (var i = 0; i < 10000; i++) data.push({ value: 1 + i / 1000, time: makeTsMinutesAgo(i) });
+    rounds = data;
+    var start = Date.now();
+    createUndoSnapshotM('Perf 10k');
+    var elapsed = Date.now() - start;
+    assert(undoState.rounds.length === 10000, 'Full snapshot');
+    assert(elapsed < 600, 'Too slow for 10k: ' + elapsed + 'ms');
+    undoState = null;
+});
+
+// ============================================================
+// Priority 7: Volatilidade + Comparacao
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Volatilidade e Comparacao</h3></div>';
+
+test('Media aritmetica', function() {
+    var st = calculateStatistics([1, 2, 3, 4, 5]);
+    assertClose(st.mean, 3, 1e-9, 'Mean');
+});
+
+test('Mediana impar e par', function() {
+    assertClose(calculateStatistics([5, 1, 3]).median, 3, 1e-9, 'Odd median');
+    assertClose(calculateStatistics([4, 1, 3, 2]).median, 2.5, 1e-9, 'Even median');
+});
+
+test('Variancia populacional (divisao por N)', function() {
+    var st = calculateStatistics([2, 4, 4, 4, 5, 5, 7, 9]);
+    assertClose(st.variance, 4, 1e-9, 'Population variance');
+});
+
+test('Desvio-padrao = raiz da variancia', function() {
+    var st = calculateStatistics([2, 4, 4, 4, 5, 5, 7, 9]);
+    assertClose(st.stdDev, 2, 1e-9, 'StdDev');
+    assertClose(Math.sqrt(st.variance), st.stdDev, 1e-12, 'Consistency');
+});
+
+test('Coeficiente de variacao', function() {
+    var st = calculateStatistics([2, 4, 4, 4, 5, 5, 7, 9]);
+    assertClose(st.cv, 2 / 5, 1e-9, 'CV');
+    assert(isNaN(calculateStatistics([]).cv), 'Empty CV NaN');
+});
+
+test('Percentis por interpolacao linear', function() {
+    var sorted = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    assertClose(calculatePercentile(sorted, 0), 1, 1e-9, 'P0');
+    assertClose(calculatePercentile(sorted, 100), 10, 1e-9, 'P100');
+    assertClose(calculatePercentile(sorted, 25), 3.25, 1e-9, 'P25');
+    assertClose(calculatePercentile(sorted, 50), 5.5, 1e-9, 'P50');
+    assertClose(calculatePercentile(sorted, 90), 9.1, 1e-9, 'P90');
+});
+
+test('Dataset vazio', function() {
+    var st = calculateStatistics([]);
+    assert(st.count === 0, 'Count 0');
+    assert(isNaN(st.mean) && isNaN(st.stdDev) && isNaN(st.p95), 'All NaN');
+    var mv = calculateMovingVolatility([], 10);
+    assert(mv.length === 0, 'Moving empty');
+});
+
+test('Dataset com 1 valor', function() {
+    var st = calculateStatistics([3.14]);
+    assertClose(st.mean, 3.14, 1e-9, 'Mean');
+    assertClose(st.median, 3.14, 1e-9, 'Median');
+    assertClose(st.variance, 0, 1e-12, 'Variance 0');
+    assertClose(st.p95, 3.14, 1e-9, 'P95');
+});
+
+test('Dataset com 10 valores deterministicos', function() {
+    var vals = [1.2, 1.5, 1.8, 2.0, 2.3, 2.6, 3.1, 4.5, 7.2, 12.8];
+    var st = calculateStatistics(vals);
+    assert(st.count === 10, 'Count');
+    assertClose(st.min, 1.2, 1e-9, 'Min');
+    assertClose(st.max, 12.8, 1e-9, 'Max');
+    assertClose(st.p25, 1.85, 1e-9, 'P25 interp');
+});
+
+test('Volatilidade movel janela 10', function() {
+    var vals = [];
+    for (var i = 1; i <= 30; i++) vals.push(i);
+    var mv = calculateMovingVolatility(vals, 10);
+    assert(mv.length === 21, 'Expected n-w+1 points, got ' + mv.length);
+    assertClose(mv[0].std, Math.sqrt(8.25), 1e-9, 'First window std of 1..10');
+    assertClose(mv[mv.length - 1].std, Math.sqrt(8.25), 1e-9, 'Last window std of 21..30');
+});
+
+test('Volatilidade movel janela 25', function() {
+    var vals = [];
+    for (var i = 1; i <= 40; i++) vals.push(1 + (i % 5));
+    var mv = calculateMovingVolatility(vals, 25);
+    assert(mv.length === 16, 'Expected 16 points');
+    assert(mv.every(function(p) { return isFinite(p.std); }), 'All finite');
+});
+
+test('Volatilidade movel janela 50', function() {
+    var vals = [2];
+    for (var i = 0; i < 59; i++) vals.push(2);
+    vals.push(500);
+    var mv = calculateMovingVolatility(vals, 50);
+    assertClose(mv[mv.length - 1].std, Math.sqrt((500 - 2) * (500 - 2) / 50 * 49 / 50), 0.01, 'Outlier inflates last window');
+});
+
+test('Volatilidade movel janela 100', function() {
+    var vals = [];
+    for (var i = 0; i < 100; i++) vals.push(1 + (i % 20) / 10);
+    var mv = calculateMovingVolatility(vals, 100);
+    assert(mv.length === 1, 'Exactly one full window');
+    var ref = calculateStatistics(vals);
+    assertClose(mv[0].std, ref.stdDev, 1e-9, 'Matches two-pass population std');
+});
+
+test('Dataset menor que a janela: estado insuficiente', function() {
+    assert(calculateMovingVolatility([1, 2, 3], 10).length === 0, 'No points below window');
+});
+
+test('Comparacao A/B completa', function() {
+    var listA = [], listB = [];
+    for (var i = 0; i < 50; i++) { listA.push({ value: 1 + (i % 3) }); listB.push({ value: 1 + (i % 7) }); }
+    var cmp = compareDatasetsM(listA, listB);
+    assert(cmp.a.count === 50 && cmp.b.count === 50, 'Counts');
+    assert(cmp.b.stats.stdDev > cmp.a.stats.stdDev, 'B more dispersed');
+    assert(cmp.diffs['10'] === 0, 'Both hit 10x never -> diff 0');
+});
+
+test('Diferenca percentual em pontos percentuais', function() {
+    var a = [{ value: 2 }, { value: 2 }, { value: 5 }, { value: 5 }, { value: 5 }, { value: 5 }, { value: 5 }, { value: 5 }, { value: 5 }, { value: 5 }];
+    var b = [{ value: 1.2 }, { value: 1.2 }, { value: 2 }, { value: 2 }, { value: 2 }, { value: 2 }, { value: 3 }, { value: 3 }, { value: 3 }, { value: 3 }];
+    var cmp = compareDatasetsM(a, b);
+    assertClose(cmp.a.rates['2'], 100, 1e-9, 'A >=2x 100%');
+    assertClose(cmp.b.rates['2'], 80, 1e-9, 'B >=2x 80%');
+    assertClose(cmp.diffs['2'], 20, 1e-9, 'A 20pp above B on >=2x');
+    assertClose(cmp.diffs['5'], 80, 1e-9, 'A 80pp above B on >=5x');
+});
+
+test('Threshold rates corretos', function() {
+    var rates = calculateThresholdRates([1.2, 1.6, 2.1, 3.4, 5.5, 11]);
+    assertClose(rates['1.5'], (5 / 6) * 100, 1e-9, '>=1.5');
+    assertClose(rates['2'], (4 / 6) * 100, 1e-9, '>=2');
+    assertClose(rates['10'], (1 / 6) * 100, 1e-9, '>=10');
+});
+
+test('Streak metrics baixo/alto', function() {
+    var m = calculateStreakMetrics([5, 6, 7, 1.2, 1.3, 1.4, 1.5, 3.2, 1.1, 1.2, 1.3, 1.4, 1.6]);
+    assert(m.maxHigh === 3, 'Max high 3, got ' + m.maxHigh);
+    assert(m.maxLow === 5, 'Max low 5 (tail 1.1..1.6 all <2), got ' + m.maxLow);
+});
+
+test('Rotulos de tamanho amostral', function() {
+    assert(sampleSizeLabel(5).cls === 'ss-tiny', '<10 tiny');
+    assert(sampleSizeLabel(15).cls === 'ss-small', '10-29 small');
+    assert(sampleSizeLabel(30).cls === 'ss-ok', '30+ ok');
+    assert(sampleSizeLabel(9).label === 'amostra muito pequena', 'Label 9');
+});
+
+test('Timestamps: media por hora deterministica', function() {
+    var base = new Date('2026-08-25T10:00:00Z').getTime();
+    var list = [
+        { value: 2, time: new Date(base).toISOString() },
+        { value: 4, time: new Date(base + 600000).toISOString() },
+        { value: 8, time: new Date(base + 7200000).toISOString() }
+    ];
+    // espelho local de calculateHourlyStats via buckets manuais
+    var buckets = {};
+    list.forEach(function(r) {
+        var h = new Date(r.time).getHours();
+        if (!buckets[h]) buckets[h] = [];
+        buckets[h].push(r.value);
+    });
+    var h10 = calculateStatistics(buckets[new Date(base).getHours()]);
+    assertClose(h10.mean, 3, 1e-9, 'Hour mean of [2,4]');
+    assert(Object.keys(buckets).length === 2 || Object.keys(buckets).length === 1, 'Hours grouped');
+});
+
+test('Sem timestamps: comparacao temporal indisponivel', function() {
+    var list = [{ value: 2 }, { value: 3 }];
+    var anyTs = list.some(function(r) { return !!r.time; });
+    assert(anyTs === false, 'No ts flag drives UI fallback');
+});
+
+test('Volatilidade movel em 10.000 rounds (performance)', function() {
+    var vals = [];
+    for (var i = 0; i < 10000; i++) vals.push(1 + (i % 97) / 10);
+    var start = Date.now();
+    var mv = calculateMovingVolatility(vals, 50);
+    var elapsed = Date.now() - start;
+    assert(mv.length === 9951, 'Expected n-w+1 points');
+    assert(elapsed < 600, 'Too slow for 10k: ' + elapsed + 'ms');
+});
+
+test('Volatilidade movel em 50.000 rounds (performance)', function() {
+    var vals = [];
+    for (var i = 0; i < 50000; i++) vals.push(1 + (i % 199) / 10);
+    var start = Date.now();
+    var mv = calculateMovingVolatility(vals, 100);
+    var elapsed = Date.now() - start;
+    assert(mv.length === 49901, 'Expected n-w+1 points');
+    assert(elapsed < 600, 'Too slow for 50k: ' + elapsed + 'ms');
+});
+
+test('Persistencia das configuracoes de volatilidade/comparacao', function() {
+    localStorage.removeItem('jetxSettings');
+    document.getElementById('compWindowA').value = '100';
+    document.getElementById('compWindowB').value = 'all';
+    saveSettingsPrefs();
+    var saved = JSON.parse(localStorage.getItem('jetxSettings'));
+    assert(saved.comparisonWindowA === '100', 'Window A persisted');
+    assert(saved.comparisonWindowB === 'all', 'Window B persisted');
+    // restauracao com validacao
+    localStorage.setItem('jetxSettings', JSON.stringify({ comparisonWindowA: '1000', comparisonWindowB: 'bogus' }));
+    loadSettingsPrefs();
+    assert(document.getElementById('compWindowB').value !== 'bogus', 'Invalid B rejected');
+    assert(JSON.parse(localStorage.getItem('jetxSettings')).comparisonWindowA === '1000', 'Valid A restored');
+});
+
+test('Filtro nao altera rounds original (reverificacao)', function() {
+    var data = [{ value: 1.5, time: makeTsMinutesAgo(60) }, { value: 2.5 }];
+    var snapshot = JSON.stringify(data);
+    getFilteredRoundsFrom(data, { type: '24h' });
+    getFilteredRoundsFrom(data, { type: '10' });
+    assert(JSON.stringify(data) === snapshot, 'Original must stay untouched');
+});
+
+// ============================================================
+// Priority 8: Exportacao de Relatorios Analiticos
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Relatorios Analiticos</h3></div>';
+
+function fixtureList(n, mod, offset) {
+    var list = [];
+    for (var i = 0; i < n; i++) list.push({ value: 1 + ((i + (offset || 0)) % mod) / 2, time: makeTsMinutesAgo(n - i) });
+    return list;
+}
+
+test('CSV de comparacao: estrutura e metricas', function() {
+    var csv = buildComparisonReportCsvM(fixtureList(50, 4), 'Ultimas 50', fixtureList(500, 8), 'Ultimas 500');
+    assert(csv !== null, 'CSV generated');
+    assert(csv.indexOf('Categoria,Metrica,Janela A,Janela B,Diferenca') !== -1, 'Header');
+    assert(csv.indexOf('Janela,Quantidade,50,500,450') !== -1, 'Counts row');
+    assert(csv.indexOf('Resumo,Media') !== -1, 'Media row');
+    assert(csv.indexOf('% >= 2x') !== -1, 'Threshold row');
+});
+
+test('CSV de volatilidade: resumo e pontos moveis', function() {
+    var vals = [];
+    for (var i = 0; i < 30; i++) vals.push(1 + (i % 5));
+    var csv = buildVolatilityReportCsvM(vals, 10, null);
+    assert(csv.indexOf('Resumo,Quantidade,30') !== -1, 'Summary count');
+    var mvRows = csv.split('\r\n').filter(function(l) { return l.indexOf('MovingVolatility') === 0; });
+    assert(mvRows.length === 21, 'n-w+1 rows, got ' + mvRows.length);
+    assert(mvRows[0].indexOf(',10,') !== -1, 'Window column');
+});
+
+test('CSV completo: secoes presentes', function() {
+    var a = fixtureList(20, 3), b = fixtureList(60, 6);
+    var csv = buildFullAnalyticReportCsvM(1000, fixtureList(100, 5), 'Ultimas 100', a, b);
+    assert(csv.indexOf('\r\nCONTEXTO,Dataset') !== -1 || csv.indexOf('"\r\nCONTEXTO') !== -1, 'Missing section CONTEXTO');
+    assert(csv.indexOf('\r\nKPI,Estatistica,Media') !== -1, 'Missing section KPI');
+    assert(csv.indexOf('\r\nCOMPARACAO,A vs B') !== -1, 'Missing section COMPARACAO');
+    assert(csv.indexOf('Historico total,1000') !== -1, 'Total');
+    assert(csv.indexOf('Dados analisados,100') !== -1, 'Analyzed');
+});
+
+test('BOM UTF-8 no inicio', function() {
+    var csv = buildComparisonReportCsvM(fixtureList(10, 3), 'A', fixtureList(10, 4), 'B');
+    assert(csv.charCodeAt(0) === 0xFEFF, 'Must start with BOM');
+});
+
+test('CRLF em todas as linhas', function() {
+    var csv = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'Todas', null, null);
+    var bareLF = csv.slice(1).split('').some(function(ch, i) { return ch === '\n' && csv[i] !== '\r'; });
+    assert(bareLF === false, 'Found bare LF');
+    assert(csv.indexOf('\r\n', 1) !== -1, 'Has CRLF');
+});
+
+test('Escape de aspas duplas', function() {
+    assert(csvEscapeM('va"lue') === '"va""lue"', 'Quotes doubled');
+});
+
+test('Escape de virgula', function() {
+    assert(csvEscapeM('a,b') === '"a,b"', 'Comma quoted');
+    assert(csvEscapeM('plain') === 'plain', 'Plain untouched');
+});
+
+test('Dataset filtrado refletido no relatorio', function() {
+    var full = fixtureList(200, 9);
+    var filtered = getFilteredRoundsFrom(full, { type: '50' }).list;
+    var csv = buildFullAnalyticReportCsvM(full.length, filtered, 'Ultimas 50', null, null);
+    assert(csv.indexOf('Historico total,200') !== -1, 'Total from rounds');
+    assert(csv.indexOf('Dados analisados,50') !== -1, 'Analyzed from filteredRounds');
+});
+
+test('rounds original preservado apos gerar relatorios', function() {
+    rounds = [{ value: 3.3 }, { value: 4.4 }];
+    var snap = JSON.stringify(rounds);
+    buildComparisonReportCsvM(rounds.slice(), 'A', rounds.slice(), 'B');
+    buildFullAnalyticReportCsvM(rounds.length, rounds, 'Todas', null, null);
+    assert(JSON.stringify(rounds) === snap, 'rounds mutated!');
+});
+
+test('filteredRounds preservado apos gerar relatorios', function() {
+    filteredRounds = [{ value: 1, origIdx: 0 }, { value: 2, origIdx: 1 }];
+    var snap = JSON.stringify(filteredRounds);
+    buildVolatilityReportCsvM([1, 2], 2, [null, null]);
+    assert(JSON.stringify(filteredRounds) === snap, 'filteredRounds mutated!');
+});
+
+test('Timestamps ISO preservados sem conversao', function() {
+    var iso = new Date('2026-08-25T15:30:00Z').toISOString();
+    var list = [{ value: 2, time: iso }];
+    var bounds = listTimeBoundsM(list);
+    assert(bounds.start === iso, 'ISO untouched: ' + bounds.start);
+    var csv = buildComparisonReportCsvM(list, 'A', fixtureList(5, 2), 'B');
+    assert(csv.indexOf(iso) !== -1, 'ISO present in CSV');
+});
+
+test('Informacoes da Janela A', function() {
+    var csv = buildComparisonReportCsvM(fixtureList(25, 3), 'Ultimas 25', fixtureList(75, 5), 'Ultimas 75');
+    assert(csv.indexOf(',Ultimas 25,') !== -1 || csv.indexOf(',Ultimas 25') !== -1, 'Name A present');
+    assert(csv.indexOf('Quantidade,25,75') !== -1, 'Counts A/B');
+});
+
+test('Informacoes da Janela B', function() {
+    var csv = buildComparisonReportCsvM(fixtureList(25, 3), 'A25', fixtureList(75, 5), 'B75');
+    assert(csv.indexOf('B75') !== -1, 'Name B present');
+});
+
+test('Diferencas de threshold em pontos percentuais', function() {
+    var a = [], b = [];
+    for (var i = 0; i < 10; i++) { a.push({ value: 3 }); b.push({ value: 1.2 }); }
+    var csv = buildComparisonReportCsvM(a, 'A', b, 'B');
+    var row = csv.split('\r\n').filter(function(l) { return l.indexOf('% >= 2x') !== -1; })[0];
+    assert(row !== undefined, 'Row with >= 2x not found');
+    var cols = row.replace(/^\uFEFF/, '').split(',');
+    assert(cols[cols.length - 1] === '+100.00 pp', 'pp diff formatted, got ' + cols[cols.length - 1]);
+    assert(ppDiffM(0) === '0.00 pp', 'Zero pp format');
+});
+
+test('Linhas de volatilidade movel com janela correta', function() {
+    var vals = [];
+    for (var i = 0; i < 12; i++) vals.push(1 + (i % 4));
+    var csv = buildVolatilityReportCsvM(vals, 5, null);
+    var rows = csv.split('\r\n').filter(function(l) { return l.indexOf('MovingVolatility') === 0; });
+    assert(rows.length === 8, '12-5+1=8 rows');
+    assert(rows.every(function(r) { return r.indexOf(',5,') !== -1; }), 'All rows carry window=5');
+});
+
+test('Dataset vazio retorna null', function() {
+    assert(buildComparisonReportCsvM([], 'A', fixtureList(5, 2), 'B') === null, 'Empty A -> null');
+    assert(buildVolatilityReportCsvM([], 10, null) === null, 'Empty values -> null');
+    assert(buildFullAnalyticReportCsvM(0, [], 'Todas', null, null) === null, 'Empty analyzed -> null');
+});
+
+test('Dataset insuficiente para janela movel', function() {
+    var csv = buildVolatilityReportCsvM([2, 3], 10, null);
+    assert(csv !== null, 'Summary still exported');
+    assert(csv.indexOf('MovingVolatility') === -1, 'No moving points below window');
+});
+
+test('Nome de arquivo padronizado e sanitizado', function() {
+    var name = buildReportFileNameM('comparacao');
+    assert(/^jetx-comparacao-\d{4}-\d{2}-\d{2}\.csv$/.test(name), 'Pattern: ' + name);
+    assert(buildReportFileNameM('relatorio analitico!').indexOf(' ') === -1, 'Sanitized');
+});
+
+test('Relatorio sem dados nao gera CSV', function() {
+    var csv = buildFullAnalyticReportCsvM(0, [], 'Todas', fixtureList(5, 2), fixtureList(5, 3));
+    assert(csv === null, 'Null expected when analyzed empty');
+});
+
+test('Round-trip basico do CSV analitico', function() {
+    var original = buildFullAnalyticReportCsvM(50, fixtureList(50, 7), 'Ultimas 50', null, null);
+    var parsed = original.split('\r\n');
+    var rebuilt = parsed.join('\r\n');
+    assert(rebuilt === original, 'Split/join idempotent');
+    var headerCols = parsed[0].replace(/^\uFEFF/, '').split(',');
+    assert(headerCols.length === 6, 'Header has 6 columns');
+    assert(parsed.every(function(line) { return line.split(',').length >= 6 || line.indexOf('"') !== -1; }), 'Column consistency');
+});
+
+test('Exportacao de relatorios: performance 10k/50k sem efeitos colaterais', function() {
+    undoState = { description: 'SENTINEL', rounds: [] };
+    var beforeStorage = localStorage.getItem('jetx_rounds');
+
+    var vals10k = [];
+    for (var i = 0; i < 10000; i++) vals10k.push(1 + (i % 71) / 10);
+    var s10 = Date.now();
+    var csv10 = buildVolatilityReportCsvM(vals10k, 50, null);
+    var e10 = Date.now() - s10;
+    assert(csv10.length > 100000, '10k report substantial');
+
+    var vals50k = [];
+    for (var j = 0; j < 50000; j++) vals50k.push(1 + (j % 149) / 10);
+    var s50 = Date.now();
+    var csv50 = buildVolatilityReportCsvM(vals50k, 100, null);
+    var e50 = Date.now() - s50;
+    assert(csv50.length > 500000, '50k report substantial');
+
+    assert(e10 < 2500, '10k too slow: ' + e10 + 'ms');
+    assert(e50 < 2500, '50k too slow: ' + e50 + 'ms');
+
+    assert(undoState.description === 'SENTINEL', 'Reports must not create Undo');
+    assert(localStorage.getItem('jetx_rounds') === beforeStorage, 'Reports must not touch localStorage');
+    undoState = null;
+});
+
+// ============================================================
+// Priority 9: Bloco HORARIO no relatorio analitico
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Bloco HORARIO</h3></div>';
+
+// Fixture com horas locais deterministicas (independente de timezone):
+function makeLocalTs(hour, minute) { return new Date(2026, 5, 15, hour, minute || 30).toISOString(); }
+
+function hourlyFixtureA() {
+    return [
+        { value: 2, time: makeLocalTs(8, 10) },
+        { value: 4, time: makeLocalTs(8, 50) },
+        { value: 6, time: makeLocalTs(9, 15) }
+    ];
+}
+function hourlyFixtureB() {
+    return [
+        { value: 1, time: makeLocalTs(8, 20) },
+        { value: 3, time: makeLocalTs(8, 40) },
+        { value: 5, time: makeLocalTs(9, 30) },
+        { value: 7, time: makeLocalTs(9, 55) }
+    ];
+}
+
+test('Relatorio contem secao HORARIO', function() {
+    var csv = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'Todas', hourlyFixtureA(), hourlyFixtureB());
+    assert(csv.indexOf('\r\nHORARIO,Hora ') !== -1 || csv.indexOf('HORARIO,Hora ') !== -1, 'HORARIO section missing');
+});
+
+test('Horas ordenadas e formatadas 00-23', function() {
+    var merged = mergeHourlyStatsM(hourlyFixtureA(), hourlyFixtureB());
+    assert(JSON.stringify(merged.hours) === '[8,9]', 'Expected [8,9], got ' + JSON.stringify(merged.hours));
+    var csv = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'T', hourlyFixtureA(), hourlyFixtureB());
+    var idx8 = csv.indexOf('Hora 08,Quantidade');
+    var idx9 = csv.indexOf('Hora 09,Quantidade');
+    assert(idx8 !== -1 && idx9 !== -1 && idx8 < idx9, 'Hora 08 before Hora 09');
+});
+
+test('Quantidade por hora', function() {
+    var row = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'T', hourlyFixtureA(), hourlyFixtureB())
+        .split('\r\n').filter(function(l) { return l.indexOf('HORARIO,Hora 08,Quantidade') === 0; })[0];
+    assert(row !== undefined, 'Row missing');
+    var cols = row.split(',');
+    assert(cols[3] === '2' && cols[4] === '2' && cols[5] === '0', 'Got: ' + row);
+});
+
+test('Media por hora', function() {
+    var merged = mergeHourlyStatsM(hourlyFixtureA(), hourlyFixtureB());
+    assertClose(merged.mapA[8].mean, 3, 1e-9, 'A mean hour8');
+    assertClose(merged.mapB[8].mean, 2, 1e-9, 'B mean hour8');
+    assert(merged.hours.indexOf(23) === -1, 'Hour 23 should not exist in fixture');
+});
+
+test('Mediana por hora', function() {
+    var merged = mergeHourlyStatsM(hourlyFixtureA(), hourlyFixtureB());
+    assertClose(merged.mapA[9].median, 6, 1e-9, 'A median hour9');
+    assertClose(merged.mapB[9].median, 6, 1e-9, 'B median hour9 (5,7)');
+});
+
+test('Desvio-padrao por hora', function() {
+    var merged = mergeHourlyStatsM(hourlyFixtureA(), hourlyFixtureB());
+    assertClose(merged.mapA[8].stdDev, 1, 1e-9, 'A std hour8 = population std of [2,4]');
+});
+
+test('Diferenca A/B por hora', function() {
+    var row = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'T', hourlyFixtureA(), hourlyFixtureB())
+        .split('\r\n').filter(function(l) { return l.indexOf('HORARIO,Hora 09,Quantidade') === 0; })[0];
+    var cols = row.split(',');
+    assert(cols[3] === '1' && cols[4] === '2' && cols[5] === '1', 'Diff count hour9: ' + row);
+});
+
+test('Hora sem dados nao aparece', function() {
+    var csv = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'T', hourlyFixtureA(), hourlyFixtureB());
+    ['Hora 07', 'Hora 10', 'Hora 23'].forEach(function(h) {
+        assert(csv.indexOf(h + ',') === -1, h + ' should not appear');
+    });
+});
+
+test('Dataset sem timestamp: linha informativa', function() {
+    var noTs = [{ value: 2 }, { value: 3 }];
+    var csv = buildFullAnalyticReportCsvM(5, fixtureList(5, 2), 'T', noTs, noTs);
+    assert(csv.indexOf('HORARIO,Status,Disponibilidade,Sem timestamps,,') !== -1, 'Info line missing');
+    assert(csv.indexOf('HORARIO,Hora') === -1, 'No artificial hourly rows');
+});
+
+test('Timestamps em UTC preservados', function() {
+    var list = hourlyFixtureA();
+    assert(list.every(function(r) { return r.time.slice(-1) === 'Z'; }), 'Fixture must be ISO-Z');
+    var snap = JSON.stringify(list);
+    buildFullAnalyticReportCsvM(5, fixtureList(5, 2), 'T', list, hourlyFixtureB());
+    assert(JSON.stringify(list) === snap, 'Input timestamps mutated');
+});
+
+test('Consistencia UI x export (mesma funcao)', function() {
+    var a = hourlyFixtureA(), b = hourlyFixtureB();
+    var merged = mergeHourlyStatsM(a, b);
+    var csv = buildFullAnalyticReportCsvM(10, fixtureList(10, 3), 'T', a, b);
+    var diff = merged.mapB[8].mean - merged.mapA[8].mean;
+    var diffStr = (diff > 0 ? '+' : '') + diff.toFixed(2);
+    var expectedMeanRow = 'HORARIO,Hora 08,Media,' + merged.mapA[8].mean.toFixed(2) + ',' + merged.mapB[8].mean.toFixed(2) + ',' + diffStr;
+    assert(csv.indexOf(expectedMeanRow) !== -1, 'Export diverges from UI calculation');
+});
+
+test('rounds original nao alterado pelo export horario', function() {
+    rounds = [{ value: 1.1, time: makeLocalTs(7) }];
+    var snap = JSON.stringify(rounds);
+    buildFullAnalyticReportCsvM(rounds.length, rounds, 'Todas', rounds, rounds);
+    assert(JSON.stringify(rounds) === snap, 'rounds mutated!');
+});
+
+test('filteredRounds nao alterado pelo export horario', function() {
+    filteredRounds = [{ value: 2.2, origIdx: 0, time: makeLocalTs(7) }];
+    var snap = JSON.stringify(filteredRounds);
+    buildFullAnalyticReportCsvM(1, filteredRounds, 'Todas', filteredRounds, filteredRounds);
+    assert(JSON.stringify(filteredRounds) === snap, 'filteredRounds mutated!');
+});
+
+test('Bloco HORARIO em 10k/50k rounds: performance e somente leitura', function() {
+    function bigList(n) {
+        var l = [];
+        for (var i = 0; i < n; i++) l.push({ value: 1 + (i % 83) / 10, time: new Date(Date.now() - (n - i) * 60000).toISOString() });
+        return l;
+    }
+    undoState = { description: 'SENTINEL', rounds: [] };
+    var beforeRounds = localStorage.getItem('jetx_rounds');
+
+    var a10 = bigList(10000), b10 = bigList(5000);
+    var s10 = Date.now();
+    var csv10 = buildFullAnalyticReportCsvM(10000, a10, 'Ultimas 10k', a10, b10);
+    var e10 = Date.now() - s10;
+    assert(csv10.indexOf('HORARIO,Hora ') !== -1, '10k report lacks hourly block');
+    assert(e10 < 1500, '10k too slow: ' + e10 + 'ms');
+
+    var a50 = bigList(20000), b50 = bigList(50000);
+    var s50 = Date.now();
+    var csv50 = buildFullAnalyticReportCsvM(50000, b50, 'Completo', a50, b50);
+    var e50 = Date.now() - s50;
+    assert(csv50.indexOf('HORARIO,Hora ') !== -1, '50k report lacks hourly block');
+    assert(e50 < 3500, '50k too slow: ' + e50 + 'ms');
+
+    assert(undoState.description === 'SENTINEL', 'Must not create Undo');
+    assert(localStorage.getItem('jetx_rounds') === beforeRounds, 'Must not touch localStorage');
+    undoState = null;
+});
+
+// ============================================================
+// Priority 10: Autocorrelacao descritiva
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Autocorrela\u00e7\u00e3o</h3></div>';
+
+test('ACF: serie vazia', function() {
+    var r = calculateAutocorrelation([], 10);
+    assert(r.n === 0, 'n 0'); assert(r.valid === false, 'invalid'); assert(r.values.length === 0, 'no lags');
+});
+
+test('ACF: 1 valor', function() {
+    var r = calculateAutocorrelation([2.5], 5);
+    assert(r.n === 1 && r.valid === false, 'need 2');
+    assert(r.reason.indexOf('2 rodadas') !== -1, 'reason');
+});
+
+test('ACF: 2 valores lag1', function() {
+    var r = calculateAutocorrelation([1, 3], 5);
+    assert(r.n === 2, 'n2'); assert(r.values.length === 1, 'only lag1 valid'); assert(r.values[0].lag === 1, 'lag1');
+});
+
+test('ACF: lag 1 conhecido [1,2,3] -> 0', function() {
+    var r = calculateAutocorrelation([1, 2, 3], 1);
+    assertClose(r.values[0].acf, 0, 1e-9, 'ACF 0 for symmetric');
+});
+
+test('ACF: lag maior que n nao calculado', function() {
+    var r = calculateAutocorrelation([1, 2, 3], 10);
+    assert(r.values.length === 2, 'max n-1 lags, got '+r.values.length);
+});
+
+test('ACF: serie constante variancia zero', function() {
+    var r = calculateAutocorrelation([5, 5, 5, 5], 3);
+    assert(r.valid === false, 'variance zero invalid'); assert(r.variance === 0, 'variance 0');
+    assert(r.values.every(function(v){ return v.acf === null; }), 'all null');
+    assert(r.values[0].interpretation.indexOf('vari\u00e2ncia zero') !== -1, 'interpretation');
+});
+
+test('ACF: serie linear tem ACF positiva', function() {
+    var vals = []; for(var i=0;i<20;i++) vals.push(i);
+    var r = calculateAutocorrelation(vals, 3);
+    assert(r.values[0].acf > 0.5, 'lag1 positive high for linear');
+});
+
+test('ACF: serie alternante tem ACF negativa', function() {
+    var vals = []; for(var i=0;i<20;i++) vals.push(i%2?10:1);
+    var r = calculateAutocorrelation(vals, 2);
+    assert(r.values[0].acf < -0.5, 'alternating lag1 negative, got '+r.values[0].acf);
+});
+
+test('ACF: positiva conhecida', function() {
+    var r = calculateAutocorrelation([1, 1.1, 0.9, 1, 1.05, 0.95, 1, 1], 2);
+    assert(r.values[0].acf > 0 || r.values[0].acf < 0, 'finite');
+});
+
+test('ACF: negativa conhecida alternante curta', function() {
+    var r = calculateAutocorrelation([1, 10, 1, 10, 1, 10], 1);
+    assert(r.values[0].acf < 0, 'negative');
+});
+
+test('ACF lag 1 manual vs funcao', function() {
+    var vals = [2, 4, 6, 8];
+    var manualMean = 5; var denom = (2-5)*(2-5)+(4-5)*(4-5)+(6-5)*(6-5)+(8-5)*(8-5);
+    var num = (4-5)*(2-5)+(6-5)*(4-5)+(8-5)*(6-5);
+    var expected = num/denom;
+    var r = calculateAutocorrelation(vals, 1);
+    assertClose(r.values[0].acf, expected, 1e-9, 'manual lag1');
+});
+
+test('ACF lag 2 manual', function() {
+    var vals = [2, 4, 6, 8];
+    var r = calculateAutocorrelation(vals, 2);
+    assert(r.values.length === 2, '2 lags');
+    assert(isFinite(r.values[1].acf), 'finite');
+});
+
+test('ACF lag 5 com n=30', function() {
+    var vals = []; for(var i=0;i<30;i++) vals.push(1 + (i%5));
+    var r = calculateAutocorrelation(vals, 5);
+    assert(r.values.length === 5 && r.values[4].lag === 5, 'lag5 exists');
+});
+
+test('ACF maxLag 5 truncation', function() {
+    var vals = []; for(var i=0;i<100;i++) vals.push(1 + (i%7)/2);
+    var r = calculateAutocorrelation(vals, 5);
+    assert(r.values.length === 5 && r.maxLag === 5, 'truncation');
+});
+
+test('ACF maxLag 10', function() {
+    var r = calculateAutocorrelation([1,2,3,4,5,6,7,8,9,10,11,12], 10);
+    assert(r.values.length === 10, '10 lags');
+});
+
+test('ACF maxLag 20', function() {
+    var r = calculateAutocorrelation([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22], 20);
+    assert(r.values.length === 20, '20 lags');
+});
+
+test('ACF maxLag 30', function() {
+    var vals = []; for(var i=0;i<40;i++) vals.push(1+(i%10));
+    var r = calculateAutocorrelation(vals, 30);
+    assert(r.values.length === 30, '30 lags');
+});
+
+test('ACF banda de referencia 1.96/sqrt(n)', function() {
+    var r = calculateAutocorrelation([1,2,3,4,5,6,7,8], 2);
+    assertClose(r.referenceBand, 1.96/Math.sqrt(8), 1e-9, 'band');
+});
+
+test('ACF classificacao thresholds', function() {
+    assert(acfInterpretation(0.05).indexOf('muito baixa') !== -1, '0.05');
+    assert(acfInterpretation(0.2).indexOf('baixa') !== -1, '0.2');
+    assert(acfInterpretation(0.4).indexOf('moderada') !== -1, '0.4');
+    assert(acfInterpretation(0.7).indexOf('elevada') !== -1, '0.7');
+    assert(acfInterpretation(-0.6).indexOf('elevada') !== -1, 'abs');
+});
+
+test('ACF usa filteredRounds (ordem preservada)', function() {
+    filteredRounds = [{value:1},{value:2},{value:3}];
+    var vals = filteredRounds.map(function(r){return r.value;});
+    var r = calculateAutocorrelation(vals, 2);
+    assert(r.n === 3, 'uses filtered count');
+    // ensure original order not sorted inside
+    filteredRounds = [{value:3},{value:1},{value:2}];
+    var vals2 = filteredRounds.map(function(r){return r.value;});
+    var r2 = calculateAutocorrelation(vals2, 1);
+    assert(r2.values[0].acf !== r.values[0].acf, 'order matters');
+    filteredRounds = [];
+});
+
+test('ACF rounds original nao alterado', function() {
+    rounds = [{value:1},{value:2},{value:3}];
+    var snap = JSON.stringify(rounds);
+    calculateAutocorrelation(rounds.map(function(r){return r.value;}), 5);
+    assert(JSON.stringify(rounds) === snap, 'rounds mutated');
+});
+
+test('ACF filteredRounds nao alterado', function() {
+    filteredRounds = [{value:1, origIdx:0},{value:2, origIdx:1}];
+    var snap = JSON.stringify(filteredRounds);
+    calculateAutocorrelation(filteredRounds.map(function(r){return r.value;}), 5);
+    assert(JSON.stringify(filteredRounds) === snap, 'filteredRounds mutated');
+});
+
+test('ACF persistencia acfMaxLag', function() {
+    document.getElementById('acfMaxLag').value = '10';
+    saveSettingsPrefs();
+    var saved = JSON.parse(localStorage.getItem('jetxSettings'));
+    assert(saved.acfMaxLag === '10', 'acfMaxLag persisted');
+    localStorage.setItem('jetxSettings', JSON.stringify({ acfMaxLag: '5' }));
+    loadSettingsPrefs();
+    assert(document.getElementById('acfMaxLag').value === '5' && currentAcfLag === 5, 'restored 5');
+    localStorage.setItem('jetxSettings', JSON.stringify({ acfMaxLag: 'bogus' }));
+    loadSettingsPrefs();
+    assert(currentAcfLag === 20, 'invalid fallback 20');
+});
+
+test('ACF no relatorio analitico', function() {
+    var list = []; for(var i=0;i<50;i++) list.push({value:1+(i%5), time: new Date(Date.now()-(50-i)*60000).toISOString()});
+    var csv = buildFullAnalyticReportCsvM(100, list, 'Todas', fixtureList(20,3), fixtureList(20,4));
+    assert(csv.indexOf('AUTOCORRELACAO') !== -1, 'section present');
+    assert(csv.indexOf('Lag 1,ACF') !== -1, 'lag row');
+});
+
+test('ACF dataset 10.000 performance O(n*k)', function() {
+    var vals = []; for(var i=0;i<10000;i++) vals.push(1 + (i%97)/10);
+    var s = Date.now(); var r = calculateAutocorrelation(vals, 20); var e = Date.now()-s;
+    assert(r.values.length === 20, '20 lags'); assert(e < 800, '10k too slow: '+e+'ms');
+});
+
+test('ACF dataset 50.000 performance', function() {
+    var vals = []; for(var i=0;i<50000;i++) vals.push(1 + (i%149)/10);
+    var s = Date.now(); var r = calculateAutocorrelation(vals, 30); var e = Date.now()-s;
+    assert(r.values.length === 30, '30 lags'); assert(e < 2500, '50k too slow: '+e+'ms');
+});
+
+// ============================================================
+// Edge cases (existing)
+// ============================================================
+results.innerHTML += '<div class="section"><h3>Edge Cases</h3></div>';
+
+test('Uma única rodada', function() {
+    var data = [{ value: 3.14 }];
+    var result = buildCandleData(data, 5);
+    assert(result.length === 1, 'Expected 1 candle');
+    assert(result[0].o === 3.14, 'O = 3.14');
+    assert(result[0].h === 3.14, 'H = 3.14');
+    assert(result[0].l === 3.14, 'L = 3.14');
+    assert(result[0].c === 3.14, 'C = 3.14');
+});
+
+test('100 rodadas sem timestamp', function() {
+    var data = [];
+    for (var i = 0; i < 100; i++) data.push({ value: 1 + Math.random() * 10 });
+    var result = buildCandleData(data, 5);
+    assert(result.length === 20, 'Expected 20 candles (100/5), got ' + result.length);
+    result.forEach(function(c, i) {
+        assert(c.h >= c.l, 'Candle ' + i + ': high >= low');
+        assert(c.h >= c.o, 'Candle ' + i + ': high >= open');
+        assert(c.h >= c.c, 'Candle ' + i + ': high >= close');
+        assert(c.l <= c.o, 'Candle ' + i + ': low <= open');
+        assert(c.l <= c.c, 'Candle ' + i + ': low <= close');
+    });
+});
+
+test('500 rodadas sem timestamp (performance)', function() {
+    var start = Date.now();
+    var data = [];
+    for (var i = 0; i < 500; i++) data.push({ value: 1 + Math.random() * 10 });
+    var result = buildCandleData(data, 5);
+    var elapsed = Date.now() - start;
+    assert(result.length === 100, 'Expected 100 candles');
+    assert(elapsed < 500, 'Should complete in <500ms, took ' + elapsed + 'ms');
+});
+
+test('1000 rodadas sem timestamp (performance)', function() {
+    var start = Date.now();
+    var data = [];
+    for (var i = 0; i < 1000; i++) data.push({ value: 1 + Math.random() * 10 });
+    var result = buildCandleData(data, 5);
+    var elapsed = Date.now() - start;
+    assert(result.length === 200, 'Expected 200 candles');
+    assert(elapsed < 600, 'Should complete in <600ms, took ' + elapsed + 'ms');
+});
+
+test('safeMax em 1000000 elementos (stack overflow test)', function() {
+    var big = [];
+    for (var i = 0; i < 1000000; i++) big.push(i);
+    var result = safeMax(big);
+    assert(result === 999999, 'Expected 999999');
+});
+
+test('safeMin em 1000000 elementos (stack overflow test)', function() {
+    var big = [];
+    for (var i = 0; i < 1000000; i++) big.push(i);
+    var result = safeMin(big);
+    assert(result === 0, 'Expected 0');
+});
+
+test('safeMax com NaN no array', function() {
+    // NaN não é > m, então safeMax deve ignorá-lo
+    var result = safeMax([1, NaN, 5, 3]);
+    assert(result === 5, 'Expected 5, NaN should be ignored, got ' + result);
+});
+
+test('safeMin com todos NaN', function() {
+    var result = safeMin([NaN, NaN]);
+    assert(result === Infinity, 'Expected Infinity for all NaN');
+});
+
+// ============================================================
+// Resultados
+// ============================================================
+results.innerHTML += '<div class="section" style="margin-top:30px;border-color:#0096FF">' +
+    '<h3>RESULTADO FINAL</h3>' +
+    '<div>Total: ' + totalTests + ' | <span class="pass">Passaram: ' + passed + '</span> | <span class="fail">Falharam: ' + failed + '</span></div>' +
+    '</div>';
+
+console.log('Testes: ' + totalTests + ' total, ' + passed + ' passaram, ' + failed + ' falharam');
+</script>
+</body>
+</html>

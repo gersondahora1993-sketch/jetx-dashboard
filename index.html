@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JetX Analyzer - ApostaTudo</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app">
+        <header class="header">
+            <div class="header-left">
+                <div class="logo">
+                    <div class="logo-icon">🚀</div>
+                    <div class="logo-text">
+                        <h1>JetX Analyzer</h1>
+                        <span class="subtitle">ApostaTudo - Análise Gráfica</span>
+                    </div>
+                </div>
+            </div>
+            <div class="header-center">
+                <div class="live-indicator" id="liveIndicator">
+                    <span class="pulse"></span>
+                    <span>DADOS LOCAIS</span>
+                </div>
+                <span class="header-badge" id="headerCount">0 rodadas</span>
+            </div>
+            <div class="header-right">
+                <button class="btn btn-primary" onclick="openAddRoundModal()">
+                    <span class="btn-icon">+</span> Adicionar Rodada
+                </button>
+                <button class="btn btn-ghost" id="undoBtn" onclick="performUndo()" disabled title="Nada para desfazer">&#8676; Desfazer</button>
+                <button class="btn btn-secondary" onclick="exportData()">📊 Exportar</button>
+                <button class="btn btn-secondary" onclick="openImportModal()">📂 Importar CSV</button>
+                <button class="btn btn-ghost" onclick="openSettings()" aria-label="Configurações" title="Configurações">⚙️</button>
+            </div>
+        </header>
+
+        <div class="filter-bar">
+            <span class="filter-label" id="activeFilterLabel">Filtro: Todas</span>
+            <select id="filterSelect" onchange="onFilterChange(this.value)">
+                <option value="all">Todas</option>
+                <option value="10">Últimas 10</option>
+                <option value="50">Últimas 50</option>
+                <option value="100">Últimas 100</option>
+                <option value="500">Últimas 500</option>
+                <option value="1000">Últimas 1.000</option>
+                <option value="24h">Últimas 24 horas</option>
+                <option value="6h">Últimas 6 horas</option>
+                <option value="1h">Última 1 hora</option>
+                <option value="custom">Período personalizado</option>
+            </select>
+            <div id="customFilterBox" class="custom-filter-box" style="display:none">
+                <input type="datetime-local" id="filterStart" aria-label="Inicio">
+                <span class="filter-arrow">&#8594;</span>
+                <input type="datetime-local" id="filterEnd" aria-label="Fim">
+                <button class="btn btn-primary btn-sm" onclick="applyCustomFilter()">Aplicar</button>
+                <button class="btn btn-ghost btn-sm" onclick="clearCustomFilter()">Limpar</button>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="exportFilteredData()">Exportar filtrado</button>
+            <button class="btn btn-secondary btn-sm" onclick="exportAnalyticReport()" title="Exportar relat&oacute;rio anal&iacute;tico completo (contexto, KPIs, distribui&ccedil;&atilde;o, volatilidade, compara&ccedil;&atilde;o)" aria-label="Exportar relat&oacute;rio anal&iacute;tico">Relatorio analitico</button>
+        </div>
+
+        <div class="main-grid">
+            <!-- KPI Cards -->
+            <div class="kpi-row">
+                <div class="kpi-card">
+                    <div class="kpi-icon green">📈</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Média Geral</span>
+                        <span class="kpi-value" id="kpiAvg">0.00x</span>
+                    </div>
+                    <div class="kpi-trend up" id="kpiAvgTrend">+0%</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon blue">🎯</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Mediana</span>
+                        <span class="kpi-value" id="kpiMedian">0.00x</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon purple">🔥</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Maior Crash</span>
+                        <span class="kpi-value" id="kpiMax">0.00x</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon red">💥</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Menor Crash</span>
+                        <span class="kpi-value" id="kpiMin">0.00x</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon orange">📊</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Total Rodadas</span>
+                        <span class="kpi-value" id="kpiTotal">0</span>
+                    </div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon cyan">⚡</div>
+                    <div class="kpi-content">
+                        <span class="kpi-label">Prob. 10x+</span>
+                        <span class="kpi-value" id="kpiProb10">0%</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Main Chart Area -->
+            <div class="card chart-card span-2">
+                <div class="card-header">
+                    <h2>📉 Histórico de Crash Multipliers</h2>
+                    <div class="chart-controls">
+                        <button class="tab-btn active" onclick="setChartView('line', this)">Linha</button>
+                        <button class="tab-btn" onclick="setChartView('bar', this)">Barras</button>
+                        <button class="tab-btn" onclick="setChartView('candle', this)">Velas</button>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="mainChart"></canvas>
+                </div>
+                <div class="chart-legend-custom">
+                    <span class="legend-item"><span class="legend-dot green"></span> Acima da média</span>
+                    <span class="legend-item"><span class="legend-dot red"></span> Abaixo da média</span>
+                    <span class="legend-item"><span class="legend-dot gold"></span> 10x ou mais</span>
+                </div>
+            </div>
+
+            <!-- Pattern Detection -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>🔍 Detecção de Padrões</h2>
+                </div>
+                <div class="pattern-list" id="patternList">
+                    <div class="pattern-empty">Adicione rodadas para detectar padrões</div>
+                </div>
+            </div>
+
+            <!-- Distribution Chart -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>📊 Distribuição de Multiplicadores</h2>
+                </div>
+                <div class="chart-container chart-sm">
+                    <canvas id="distributionChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Probability Panel -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>🎯 Análise de Probabilidade</h2>
+                </div>
+                <div class="prob-grid" id="probGrid">
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 1.5x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob15" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob15Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 2x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob2" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob2Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 3x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob3" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob3Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 5x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob5" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob5Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 10x</span>
+                        <div class="prob-bar"><div class="prob-fill gold" id="prob10" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob10Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 25x</span>
+                        <div class="prob-bar"><div class="prob-fill purple" id="prob25" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob25Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 50x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob50" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob50Val">0%</span>
+                    </div>
+                    <div class="prob-item">
+                        <span class="prob-label">≥ 100x</span>
+                        <div class="prob-bar"><div class="prob-fill" id="prob100" style="width:0%"></div></div>
+                        <span class="prob-value" id="prob100Val">0%</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Candle Analysis -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>🕯️ Análise de Velas (Agrupamento por Período)</h2>
+                    <div class="chart-controls" id="candleGroupBtns">
+                        <button class="tab-btn active" onclick="setCandleGroup('5', this)">5 min</button>
+                        <button class="tab-btn" onclick="setCandleGroup('15', this)">15 min</button>
+                        <button class="tab-btn" onclick="setCandleGroup('30', this)">30 min</button>
+                        <button class="tab-btn" onclick="setCandleGroup('60', this)">1 hora</button>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="candleChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Timing Analysis -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>⏱️ Análise de Minutagem</h2>
+                </div>
+                <div class="timing-stats" id="timingStats">
+                    <div class="timing-item">
+                        <span class="timing-label">Intervalo Médio</span>
+                        <span class="timing-value" id="timingAvg">--</span>
+                    </div>
+                    <div class="timing-item">
+                        <span class="timing-label">Último Intervalo</span>
+                        <span class="timing-value" id="timingLast">--</span>
+                    </div>
+                    <div class="timing-item">
+                        <span class="timing-label">Rodadas/Hora</span>
+                        <span class="timing-value" id="timingRate">--</span>
+                    </div>
+                    <div class="timing-item">
+                        <span class="timing-label">Horário Mais Ativo</span>
+                        <span class="timing-value" id="timingPeak">--</span>
+                    </div>
+                </div>
+                <div class="chart-container chart-sm">
+                    <canvas id="timingChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Strategy Simulator -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>🎲 Simulador de Estratégia</h2>
+                </div>
+                <div class="strategy-grid">
+                    <div class="strategy-controls">
+                        <div class="form-group">
+                            <label>Bankroll Inicial (R$)</label>
+                            <input type="number" id="bankroll" value="1000" min="1">
+                        </div>
+                        <div class="form-group">
+                            <label>Aposta por Rodada (R$)</label>
+                            <input type="number" id="betAmount" value="10" min="1">
+                        </div>
+                        <div class="form-group">
+                            <label>Auto Cashout (x)</label>
+                            <input type="number" id="autoCashout" value="1.5" min="1.01" step="0.01">
+                        </div>
+                        <div class="form-group">
+                            <label>Nº de Rodadas</label>
+                            <input type="number" id="simRounds" value="100" min="1" max="10000">
+                        </div>
+                        <button class="btn btn-primary btn-full" onclick="runSimulation()">▶️ Simular</button>
+                    </div>
+                    <div class="strategy-result" id="strategyResult">
+                        <div class="sim-kpi-row">
+                            <div class="sim-kpi">
+                                <span class="sim-kpi-label">Resultado Final</span>
+                                <span class="sim-kpi-value" id="simResult">R$ 1.000,00</span>
+                            </div>
+                            <div class="sim-kpi">
+                                <span class="sim-kpi-label">Lucro/Prejuízo</span>
+                                <span class="sim-kpi-value" id="simProfit">R$ 0,00</span>
+                            </div>
+                            <div class="sim-kpi">
+                                <span class="sim-kpi-label">ROI</span>
+                                <span class="sim-kpi-value" id="simROI">0%</span>
+                            </div>
+                            <div class="sim-kpi">
+                                <span class="sim-kpi-label">Max Drawdown</span>
+                                <span class="sim-kpi-value" id="simDrawdown">0%</span>
+                            </div>
+                        </div>
+                        <div class="chart-container chart-sm">
+                            <canvas id="simChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Volatility Panel -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>📊 Volatilidade Histórica</h2>
+                    <div class="chart-controls" id="volWindowBtns">
+                        <button class="tab-btn" onclick="setVolWindow('10', this)">10</button>
+                        <button class="tab-btn" onclick="setVolWindow('25', this)">25</button>
+                        <button class="tab-btn active" onclick="setVolWindow('50', this)">50</button>
+                        <button class="tab-btn" onclick="setVolWindow('100', this)">100</button>
+                    </div>
+                    <button class="btn btn-secondary btn-sm" onclick="exportVolatilityReport()" title="Exportar relat&oacute;rio de volatilidade em CSV" aria-label="Exportar volatilidade">Exportar volatilidade</button>
+                </div>
+                <p class="module-note">Indicadores calculados sobre resultados históricos. Não representam previsão de resultados futuros.</p>
+                <div class="vol-summary" id="volStatsGrid">
+                    <div class="vol-item"><span>Média</span><b id="volMean">--</b></div>
+                    <div class="vol-item"><span>Mediana</span><b id="volMedian">--</b></div>
+                    <div class="vol-item"><span>Desvio-padrão</span><b id="volStd">--</b></div>
+                    <div class="vol-item"><span>Variância</span><b id="volVar">--</b></div>
+                    <div class="vol-item"><span>Coef. variação</span><b id="volCV">--</b></div>
+                    <div class="vol-item"><span>Mínimo</span><b id="volMin">--</b></div>
+                    <div class="vol-item"><span>Máximo</span><b id="volMax">--</b></div>
+                    <div class="vol-item"><span>P10</span><b id="volP10">--</b></div>
+                    <div class="vol-item"><span>P25</span><b id="volP25">--</b></div>
+                    <div class="vol-item"><span>P50</span><b id="volP50">--</b></div>
+                    <div class="vol-item"><span>P75</span><b id="volP75">--</b></div>
+                    <div class="vol-item"><span>P90</span><b id="volP90">--</b></div>
+                    <div class="vol-item"><span>P95</span><b id="volP95">--</b></div>
+                </div>
+                <div class="moving-vol-row">
+                    <div class="mv-box" id="mvBox10"><span>Móvel 10</span><b>--</b></div>
+                    <div class="mv-box" id="mvBox25"><span>Móvel 25</span><b>--</b></div>
+                    <div class="mv-box" id="mvBox50"><span>Móvel 50</span><b>--</b></div>
+                    <div class="mv-box" id="mvBox100"><span>Móvel 100</span><b>--</b></div>
+                    <div class="ss-chip" id="volSampleChip">amostra</div>
+                </div>
+                <div class="chart-container chart-sm">
+                    <canvas id="volatilityChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Comparison Panel -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>⚖️ Comparação entre Janelas</h2>
+                    <div class="compare-controls">
+                        <select id="compWindowA" onchange="onComparisonChange()">
+                            <option value="10">Últimas 10</option>
+                            <option value="25">Últimas 25</option>
+                            <option value="50" selected>Últimas 50</option>
+                            <option value="100">Últimas 100</option>
+                            <option value="500">Últimas 500</option>
+                            <option value="1000">Últimas 1.000</option>
+                            <option value="1h">Última 1h</option>
+                            <option value="6h">Últimas 6h</option>
+                            <option value="24h">Últimas 24h</option>
+                            <option value="custom">Período personalizado (filtro)</option>
+                            <option value="all">Histórico completo</option>
+                        </select>
+                        <span>vs</span>
+                        <select id="compWindowB" onchange="onComparisonChange()">
+                            <option value="10">Últimas 10</option>
+                            <option value="25">Últimas 25</option>
+                            <option value="50">Últimas 50</option>
+                            <option value="100">Últimas 100</option>
+                            <option value="500" selected>Últimas 500</option>
+                            <option value="1000">Últimas 1.000</option>
+                            <option value="1h">Última 1h</option>
+                            <option value="6h">Últimas 6h</option>
+                            <option value="24h">Últimas 24h</option>
+                            <option value="custom">Período personalizado (filtro)</option>
+                            <option value="all">Histórico completo</option>
+                        </select>
+                        <button class="btn btn-secondary btn-sm" onclick="exportComparisonReport()" title="Exportar compara&ccedil;&atilde;o A/B em CSV" aria-label="Exportar compara&ccedil;&atilde;o">Exportar compara&ccedil;&atilde;o</button>
+                    </div>
+                </div>
+                <p class="module-note">Indicadores descritivos por janela. Diferenças em pontos percentuais (pp). Não representam previsão.</p>
+                <div id="comparisonContent"></div>
+            </div>
+
+            <!-- Autocorrelation Panel -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>🔗 Dependência Temporal</h2>
+                    <div class="chart-controls" style="gap:8px;align-items:center;">
+                        <label style="font-size:12px;color:var(--text-muted)">Lag máximo</label>
+                        <select id="acfMaxLag" onchange="setAcfLag(this.value)" aria-label="Lag máximo">
+                            <option value="5">5</option>
+                            <option value="10">10</option>
+                            <option value="20" selected>20</option>
+                            <option value="30">30</option>
+                        </select>
+                    </div>
+                </div>
+                <p class="module-note">Autocorrelação descreve dependência linear entre observações separadas por determinado número de posições. Lag representa distância entre rodadas, não intervalo de tempo. Não representa previsão de resultados futuros.</p>
+                <p class="module-note">Referência aproximada de ±1.96/√n assume condições que podem não valer perfeitamente para dados de crash. Não é teste definitivo.</p>
+                <div id="acfSummary" style="padding:0 20px 8px"></div>
+                <div class="chart-container chart-sm"><canvas id="acfChart"></canvas></div>
+                <div id="acfTableWrap" style="padding:8px 20px 0"></div>
+                <p class="module-note" id="acfGlobalNote"></p>
+            </div>
+
+            <!-- Recent Rounds Table -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>📋 Últimas Rodadas</h2>
+                    <button class="btn btn-ghost btn-sm" onclick="clearAllRounds()">🗑️ Limpar Tudo</button>
+                </div>
+                <div class="table-wrapper">
+                    <table class="data-table" id="roundsTable">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Horário</th>
+                                <th>Crash</th>
+                                <th>Resultado</th>
+                                <th>Intervalo</th>
+                                <th class="actions-col">Ação</th>
+                            </tr>
+                        </thead>
+                        <tbody id="roundsTableBody">
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Streaks Panel -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>🔥 Sequências (Streaks)</h2>
+                </div>
+                <div class="streaks-grid" id="streaksGrid">
+                    <div class="streak-item">
+                        <span class="streak-label">Maior sequência baixa (&lt;2x)</span>
+                        <span class="streak-value" id="streakLow">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Maior sequência alta (&gt;3x)</span>
+                        <span class="streak-value" id="streakHigh">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Sequência atual</span>
+                        <span class="streak-value" id="streakCurrent">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Tipo atual</span>
+                        <span class="streak-value" id="streakType">--</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Qtd crash &lt; 1.5x</span>
+                        <span class="streak-value" id="crashLow15">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Qtd crash 1.5x - 3x</span>
+                        <span class="streak-value" id="crashMid">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Qtd crash 3x - 10x</span>
+                        <span class="streak-value" id="crashHigh">0</span>
+                    </div>
+                    <div class="streak-item">
+                        <span class="streak-label">Qtd crash &gt; 10x</span>
+                        <span class="streak-value gold" id="crashMega">0</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bankroll Management -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>💰 Gerenciamento de Bankroll</h2>
+                </div>
+                <div class="bankroll-panel">
+                    <div class="form-group">
+                        <label>Bankroll Total (R$)</label>
+                        <input type="number" id="brTotal" value="1000" min="1" oninput="calcBankroll()">
+                    </div>
+                    <div class="form-group">
+                        <label>Risco (%) por Aposta</label>
+                        <input type="number" id="brRisk" value="2" min="0.1" max="100" step="0.1" oninput="calcBankroll()">
+                    </div>
+                    <div class="br-result">
+                        <div class="br-item">
+                            <span>Aposta Máx Recomendada</span>
+                            <span class="br-value" id="brBetRec">R$ 20,00</span>
+                        </div>
+                        <div class="br-item">
+                            <span>Martingale 3x (perda acumulada)</span>
+                            <span class="br-value" id="brMartingale">R$ 70,00</span>
+                        </div>
+                        <div class="br-item">
+                            <span>Max rodadas seguidas (perda)</span>
+                            <span class="br-value" id="brMaxRounds">--</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Heatmap -->
+            <div class="card span-2">
+                <div class="card-header">
+                    <h2>🌡️ Heatmap - Crash por Hora do Dia</h2>
+                </div>
+                <div class="heatmap-wrapper" id="heatmapWrapper">
+                    <div class="heatmap-placeholder">Adicione rodadas com horários para ver o heatmap</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add Round Modal -->
+    <div class="modal-overlay" id="addRoundModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Adicionar Rodada</h2>
+                <button class="btn-close" onclick="closeAddRoundModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Valor do Crash (ex: 2.45)</label>
+                    <input type="number" id="newCrashValue" step="0.01" min="1.00" placeholder="2.45" autofocus>
+                </div>
+                <div class="form-group">
+                    <label>Data/Hora (deixe vazio = agora)</label>
+                    <input type="datetime-local" id="newCrashTime">
+                </div>
+                <div class="form-actions">
+                    <button class="btn btn-ghost" onclick="closeAddRoundModal()">Cancelar</button>
+                    <button class="btn btn-primary" onclick="addRoundFromModal()">Adicionar</button>
+                </div>
+                <div class="quick-values">
+                    <span>Valores rápidos:</span>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(1.01)">1.01x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(1.20)">1.20x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(1.50)">1.50x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(2.00)">2.00x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(5.00)">5.00x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(10.00)">10x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(25.00)">25x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(50.00)">50x</button>
+                    <button class="btn btn-sm btn-ghost" onclick="setQuickValue(100.00)">100x</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Batch Add Modal -->
+    <div class="modal-overlay" id="batchModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Adicionar Múltiplas Rodadas</h2>
+                <button class="btn-close" onclick="closeBatchModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Cole os valores de crash (um por linha ou separados por vírgula/ espaço)</label>
+                    <textarea id="batchValues" rows="8" placeholder="2.45&#10;1.23&#10;5.67&#10;1.01&#10;&#10;Ou: 2.45, 1.23, 5.67, 1.01"></textarea>
+                </div>
+                <div class="form-actions">
+                    <button class="btn btn-ghost" onclick="closeBatchModal()">Cancelar</button>
+                    <button class="btn btn-primary" onclick="addBatchRounds()">Adicionar Todas</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal-overlay" id="settingsModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>Configurações</h2>
+                <button class="btn-close" onclick="closeSettings()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>RTP da ApostaTudo (%)</label>
+                    <input type="number" id="settingRTP" value="97" min="90" max="100" step="0.1">
+                </div>
+                <div class="form-actions">
+                    <button class="btn btn-secondary" onclick="openBatchModal()">📋 Adicionar em Lote</button>
+                    <button class="btn btn-primary" onclick="saveSettings()">Salvar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- CSV Import Modal -->
+    <div class="modal-overlay" id="importModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>📂 Importar CSV</h2>
+                <button class="btn-close" onclick="closeImportModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="import-dropzone" id="importDropzone">
+                    <div class="import-dropzone-icon">📄</div>
+                    <div class="import-dropzone-text">Arraste o arquivo CSV aqui</div>
+                    <div class="import-dropzone-sub">ou clique para selecionar</div>
+                    <input type="file" id="importFileInput" accept=".csv,.txt" style="display:none">
+                </div>
+                <div id="importFileInfo" class="import-file-info" style="display:none">
+                    <div class="import-file-row"><span>Arquivo:</span><span id="importFileName">-</span></div>
+                    <div class="import-file-row"><span>Tamanho:</span><span id="importFileSize">-</span></div>
+                    <div class="import-file-row"><span>Linhas detectadas:</span><span id="importLineCount">-</span></div>
+                </div>
+                <div id="importPreview" class="import-preview" style="display:none">
+                    <h4>Resumo da Importacao</h4>
+                    <div class="import-file-row"><span>Total de registros:</span><span id="importTotal">-</span></div>
+                    <div class="import-file-row"><span>Validos:</span><span id="importValid" style="color:var(--green)">-</span></div>
+                    <div class="import-file-row"><span>Invalidos:</span><span id="importInvalid" style="color:var(--red)">-</span></div>
+                    <div class="import-file-row"><span>Serao adicionados:</span><span id="importWillAdd" style="color:var(--blue)">-</span></div>
+                    <div class="import-file-row"><span>Com timestamp:</span><span id="importWithTs">-</span></div>
+                    <div class="import-file-row"><span>Sem timestamp:</span><span id="importWithoutTs">-</span></div>
+                    <div class="import-file-row" id="importDuplicatesRow" style="display:none"><span>Possiveis duplicatas:</span><span id="importDuplicates" style="color:var(--orange)">-</span></div>
+                </div>
+                <div class="form-actions">
+                    <button class="btn btn-ghost" onclick="closeImportModal()">Cancelar</button>
+                    <button class="btn btn-primary" id="importConfirmBtn" onclick="confirmImport()" disabled>Importar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="confirm-modal" id="confirmModal" style="display:none">
+        <div class="modal-overlay" onclick="closeConfirmModal()"></div>
+        <div class="modal">
+            <div class="modal-body">
+                <div class="confirm-icon" id="confirmIcon">⚠️</div>
+                <div class="confirm-title" id="confirmTitle">Confirmação</div>
+                <div class="confirm-message" id="confirmMessage">Tem certeza?</div>
+                <div class="confirm-actions">
+                    <button class="btn btn-secondary" onclick="closeConfirmModal()">Cancelar</button>
+                    <button class="btn btn-confirm-delete" id="confirmAction">Excluir</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
