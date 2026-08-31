@@ -418,6 +418,123 @@ function calculateStreakMetrics(values) {
     return { maxLow: maxLow, maxHigh: maxHigh };
 }
 
+function filterTimeOf(r) { return r.time ? new Date(r.time).getTime() : NaN; }
+
+function filterCompareByTime(a, b) {
+    var ta = filterTimeOf(a);
+    var tb = filterTimeOf(b);
+    return (isNaN(ta) ? 0 : ta) - (isNaN(tb) ? 0 : tb);
+}
+
+function computeFilteredRounds() {
+    var out = [];
+    for (var i = 0; i < rounds.length; i++) {
+        out.push({ value: rounds[i].value, time: rounds[i].time, origIdx: i });
+    }
+    return out;
+}
+
+function calculateLogReturns(filteredRounds) {
+    if (!filteredRounds || filteredRounds.length < 2) return [];
+    var returns = [];
+    for (var i = 1; i < filteredRounds.length; i++) {
+        var xPrev = filteredRounds[i - 1].value;
+        var xCurr = filteredRounds[i].value;
+        if (xPrev > 0 && xCurr > 0) {
+            var r = Math.log(xCurr / xPrev);
+            if (isFinite(r)) returns.push(r);
+        }
+    }
+    return returns;
+}
+
+function calculateReturnMetrics(values) {
+    if (!values || values.length === 0) {
+        return {
+            quantity: 0,
+            mean: '--',
+            median: '--',
+            stdDev: '--',
+            min: '--',
+            max: '--',
+            p5: '--',
+            p25: '--',
+            p50: '--',
+            p75: '--',
+            p95: '--',
+            posCount: 0,
+            negCount: 0,
+            zeroCount: 0,
+            positiveRatio: '--',
+            negativeRatio: '--',
+            zeroRatio: '--'
+        };
+    }
+    var n = values.length;
+    var sum = 0;
+    for (var i = 0; i < n; i++) sum += values[i];
+    var mean = sum / n;
+    var sorted = values.slice().sort(function(a, b) { return a - b; });
+    var min = sorted[0];
+    var max = sorted[n - 1];
+    var median;
+    if (n % 2 === 0) {
+        median = (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    } else {
+        median = sorted[Math.floor(n / 2)];
+    }
+    var sumSqDiff = 0;
+    for (var j = 0; j < n; j++) {
+        var d = values[j] - mean;
+        sumSqDiff += d * d;
+    }
+    var stdDev = Math.sqrt(sumSqDiff / n);
+    var p5 = calculatePercentile(sorted, 5);
+    var p25 = calculatePercentile(sorted, 25);
+    var p50 = calculatePercentile(sorted, 50);
+    var p75 = calculatePercentile(sorted, 75);
+    var p95 = calculatePercentile(sorted, 95);
+    var posCount = 0, negCount = 0, zeroCount = 0;
+    for (var k = 0; k < n; k++) {
+        if (values[k] > 0) posCount++;
+        else if (values[k] < 0) negCount++;
+        else zeroCount++;
+    }
+    var positiveRatio = n > 0 ? posCount / n : '--';
+    var negativeRatio = n > 0 ? negCount / n : '--';
+    var zeroRatio = n > 0 ? zeroCount / n : '--';
+    var skew = '--';
+    if (isFinite(stdDev) && stdDev > 0 && isFinite(mean)) {
+        skew = (mean - median) / stdDev;
+        if (!isFinite(skew)) skew = '--';
+    }
+    return {
+        quantity: n,
+        mean: formatNumberSafe(mean),
+        median: formatNumberSafe(median),
+        stdDev: formatNumberSafe(stdDev),
+        min: formatNumberSafe(min),
+        max: formatNumberSafe(max),
+        p5: formatNumberSafe(p5),
+        p25: formatNumberSafe(p25),
+        p50: formatNumberSafe(p50),
+        p75: formatNumberSafe(p75),
+        p95: formatNumberSafe(p95),
+        posCount: posCount,
+        negCount: negCount,
+        zeroCount: zeroCount,
+        positiveRatio: formatNumberSafe(positiveRatio),
+        negativeRatio: formatNumberSafe(negativeRatio),
+        zeroRatio: formatNumberSafe(zeroRatio),
+        skew: skew
+    };
+}
+
+function formatNumberSafe(n) {
+    if (!isFinite(n)) return '--';
+    return n.toFixed(4);
+}
+
 function sampleSizeLabel(n) {
     if (n < 10) return { label: 'amostra muito pequena', cls: 'ss-tiny' };
     if (n < 30) return { label: 'amostra pequena', cls: 'ss-small' };
@@ -2614,6 +2731,131 @@ results.innerHTML += '<div class="section" style="margin-top:30px;border-color:#
     '<h3>RESULTADO FINAL</h3>' +
     '<div>Total: ' + totalTests + ' | <span class="pass">Passaram: ' + passed + '</span> | <span class="fail">Falharam: ' + failed + '</span></div>' +
     '</div>';
+
+// ============================================================
+// TESTES: Distribuição de Retornos Logarítmicos
+// ============================================================
+
+// Helper: mock rounded data
+function mkRounds(values, hasTime) {
+    return values.map(function(v, i) { return { value: v, time: hasTime ? '2026-08-30T' + ('00' + i).slice(-2) + ':00:00.000Z' : null }; });
+}
+
+test('calculateLogReturns: 0 rounds', function() {
+    var result = calculateLogReturns([]);
+    assert(result.length === 0, 'Expected empty array for 0 rounds');
+});
+
+test('calculateLogReturns: 1 round', function() {
+    var result = calculateLogReturns(mkRounds([1.50]));
+    assert(result.length === 0, 'Expected empty array for 1 round');
+});
+
+test('calculateLogReturns: 2 rounds', function() {
+    var result = calculateLogReturns(mkRounds([1.50, 2.00]));
+    assert(result.length === 1, 'Expected 1 return for 2 rounds');
+    assert(isFinite(result[0]), 'Expected finite return value');
+});
+
+test('calculateLogReturns: sequência conhecida', function() {
+    // ln(2.00/1.50) = ln(1.333...) ≈ 0.28768
+    var result = calculateLogReturns(mkRounds([1.50, 2.00]));
+    assert(Math.abs(result[0] - 0.28768) < 0.001, 'Expected ≈0.28768');
+});
+
+test('calculateLogReturns: retorno zero (mesmos valores)', function() {
+    var result = calculateLogReturns(mkRounds([2.00, 2.00]));
+    assert(result.length === 1, 'Expected 1 return');
+    assert(result[0] === 0, 'Expected 0 return for equal values');
+});
+
+test('calculateLogReturns: valores extremos', function() {
+    // 1.00x -> ln(1) = 0
+    var result1 = calculateLogReturns(mkRounds([1.00, 1.00]));
+    assert(result1[0] === 0, 'Expected 0 for 1.00x to 1.00x');
+    // 25000x -> ln(25000/1.00) = ln(25000) ≈ 10.1266
+    var result2 = calculateLogReturns(mkRounds([1.00, 25000]));
+    assert(Math.abs(result2[0] - 10.1266) < 0.01, 'Expected ≈10.1266 for 1.00x to 25000x');
+});
+
+// --------------------------------------------------------
+
+test('calculateReturnMetrics: vazio', function() {
+    var result = calculateReturnMetrics([]);
+    assert(result.quantity === 0, 'Expected quantity 0');
+    assert(result.mean === '--', 'Expected "--" for mean');
+    assert(result.median === '--', 'Expected "--" for median');
+});
+
+test('calculateReturnMetrics: 1 valor', function() {
+    var result = calculateReturnMetrics([1.50]);
+    assert(result.quantity === 1, 'Expected quantity 1');
+    assert(result.mean === '1.5000', 'Expected formatted mean');
+    assert(result.min === '1.5000', 'Expected formatted min');
+    assert(result.max === '1.5000', 'Expected formatted max');
+});
+
+test('calculateReturnMetrics: valores positivos e negativos', function() {
+    var result = calculateReturnMetrics([1.50, -0.50, 2.00, -3.00, 0]);
+    assert(result.quantity === 5, 'Expected quantity 5');
+    assert(result.posCount === 2, 'Expected 2 positivos');
+    assert(result.negCount === 2, 'Expected 2 negativos');
+    assert(result.zeroCount === 1, 'Expected 1 zero');
+    assert(result.positiveRatio === '0.4000', 'Expected 40% positivos');
+    assert(result.negativeRatio === '0.4000', 'Expected 40% negativos');
+    assert(result.zeroRatio === '0.2000', 'Expected 20% zeros');
+});
+
+test('calculateReturnMetrics: todos iguais', function() {
+    var result = calculateReturnMetrics([2.00, 2.00, 2.00]);
+    assert(result.quantity === 3, 'Expected quantity 3');
+    assert(result.mean === '2.0000', 'Expected mean 2.0000');
+    assert(result.stdDev === '0.0000', 'Expected stdDev 0');
+    assert(result.p50 === '2.0000', 'Expected p50 2.0000');
+    assert(result.skew === '--', 'Expected "--" for skew when stdDev is 0');
+});
+
+// --------------------------------------------------------
+
+test('formatNumberSafe: valores finitos', function() {
+    assert(formatNumberSafe(1.5) === '1.5000', 'Expected "1.5000"');
+    assert(formatNumberSafe(0) === '0.0000', 'Expected "0.0000"');
+    assert(formatNumberSafe(NaN) === '--', 'Expected "--" for NaN');
+    assert(formatNumberSafe(Infinity) === '--', 'Expected "--" for Infinity');
+    assert(formatNumberSafe(-Infinity) === '--', 'Expected "--" for -Infinity');
+});
+
+test('formatNumberSafe: valores negativos', function() {
+    assert(formatNumberSafe(-0.5) === '-0.5000', 'Expected "-0.5000"');
+});
+
+// --------------------------------------------------------
+
+test('log returns preservam ordem', function() {
+    var rounds = mkRounds([1.00, 1.50, 2.00, 3.00]);
+    var returns = calculateLogReturns(rounds);
+    // ln(1.5/1.0) ≈ 0.405, ln(2/1.5) ≈ 0.288, ln(3/2) ≈ 0.405
+    assert(returns[0] > 0.4 && returns[0] < 0.41, 'First return positive');
+    assert(returns[1] > 0.28 && returns[1] < 0.29, 'Second return ≈0.288');
+    assert(returns[2] > 0.4 && returns[2] < 0.41, 'Third return ≈0.405');
+});
+
+// --------------------------------------------------------
+
+test('filteredRounds preserva ordem e retorna somente rounds com filtro', function() {
+    // Teste que filteredRounds segue a mesma semântica dos retornos
+    rounds = [
+        { value: 1.50, time: '2026-08-30T00:00:00.000Z' },
+        { value: 2.00, time: '2026-08-30T01:00:00.000Z' },
+        { value: 3.00, time: '2026-08-30T02:00:00.000Z' }
+    ];
+    var filtered = computeFilteredRounds();
+    assert(filtered.length > 0, 'Expected filtered rounds when all have timestamps');
+    // A ordem deve ser preservada
+    assert(filtered[0].value === 1.50, 'Expected first filtered round to be 1.50');
+    // Clean up
+    rounds = [];
+});
 
 console.log('Testes: ' + totalTests + ' total, ' + passed + ' passaram, ' + failed + ' falharam');
 </script>

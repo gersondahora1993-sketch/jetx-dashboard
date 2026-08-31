@@ -682,6 +682,111 @@ function calculateThresholdRates(values) {
     return out;
 }
 
+function calculateLogReturns(filteredRounds) {
+    if (!filteredRounds || filteredRounds.length < 2) return [];
+    var returns = [];
+    for (var i = 1; i < filteredRounds.length; i++) {
+        var xPrev = filteredRounds[i - 1].value;
+        var xCurr = filteredRounds[i].value;
+        if (xPrev > 0 && xCurr > 0) {
+            var r = Math.log(xCurr / xPrev);
+            if (isFinite(r)) returns.push(r);
+        }
+    }
+    return returns;
+}
+
+function calculateReturnMetrics(values) {
+    if (!values || values.length === 0) {
+        return {
+            quantity: 0,
+            mean: '--',
+            median: '--',
+            stdDev: '--',
+            min: '--',
+            max: '--',
+            p5: '--',
+            p25: '--',
+            p50: '--',
+            p75: '--',
+            p95: '--',
+            posCount: 0,
+            negCount: 0,
+            zeroCount: 0,
+            positiveRatio: '--',
+            negativeRatio: '--',
+            zeroRatio: '--'
+        };
+    }
+    var n = values.length;
+    var sum = 0;
+    for (var i = 0; i < n; i++) sum += values[i];
+    var mean = sum / n;
+    var sorted = values.slice().sort(function(a, b) { return a - b; });
+    var min = sorted[0];
+    var max = sorted[n - 1];
+    // median
+    var median;
+    if (n % 2 === 0) {
+        median = (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    } else {
+        median = sorted[Math.floor(n / 2)];
+    }
+    // stdDev populacional
+    var sumSqDiff = 0;
+    for (var j = 0; j < n; j++) {
+        var d = values[j] - mean;
+        sumSqDiff += d * d;
+    }
+    var stdDev = Math.sqrt(sumSqDiff / n);
+    // percentis via interpolacao linear: rank = p/100 * (n-1)
+    var p5 = calculatePercentile(sorted, 5);
+    var p25 = calculatePercentile(sorted, 25);
+    var p50 = calculatePercentile(sorted, 50);
+    var p75 = calculatePercentile(sorted, 75);
+    var p95 = calculatePercentile(sorted, 95);
+    // contagens
+    var posCount = 0, negCount = 0, zeroCount = 0;
+    for (var k = 0; k < n; k++) {
+        if (values[k] > 0) posCount++;
+        else if (values[k] < 0) negCount++;
+        else zeroCount++;
+    }
+    var positiveRatio = n > 0 ? posCount / n : '--';
+    var negativeRatio = n > 0 ? negCount / n : '--';
+    var zeroRatio = n > 0 ? zeroCount / n : '--';
+    // skew (opcional, somente se numerical safe)
+    var skew = '--';
+    // usando a definicao de skew = (mean - median) / stdDev quando seguro
+    if (isFinite(stdDev) && stdDev > 0 && isFinite(mean)) {
+        skew = (mean - median) / stdDev;
+        if (!isFinite(skew)) skew = '--';
+    }
+    return {
+        quantity: n,
+        mean: formatNumberSafe(mean),
+        median: formatNumberSafe(median),
+        stdDev: formatNumberSafe(stdDev),
+        min: formatNumberSafe(min),
+        max: formatNumberSafe(max),
+        p5: formatNumberSafe(p5),
+        p25: formatNumberSafe(p25),
+        p50: formatNumberSafe(p50),
+        p75: formatNumberSafe(p75),
+        p95: formatNumberSafe(p95),
+        posCount: posCount,
+        negCount: negCount,
+        zeroCount: zeroCount,
+        positiveRatio: formatNumberSafe(positiveRatio),
+        negativeRatio: formatNumberSafe(negativeRatio),
+        zeroRatio: formatNumberSafe(zeroRatio),
+        skew: skew
+    };
+}
+function formatNumberSafe(n) {
+    if (!isFinite(n)) return '--';
+    return n.toFixed(4);
+}
 function calculateStreakMetrics(values) {
     var maxLow = 0, maxHigh = 0, low = 0, high = 0;
     for (var i = 0; i < values.length; i++) {
@@ -692,7 +797,6 @@ function calculateStreakMetrics(values) {
     }
     return { maxLow: maxLow, maxHigh: maxHigh };
 }
-
 function sampleSizeLabel(n) {
     if (n < 10) return { label: 'amostra muito pequena', cls: 'ss-tiny' };
     if (n < 30) return { label: 'amostra pequena', cls: 'ss-small' };
@@ -1473,6 +1577,10 @@ function updateAll() {
     updatePatterns();
     updateProbability();
     updateStreaks();
+    // Distribuição de Retornos Logarítmicos
+    var logReturns = calculateLogReturns(filteredRounds);
+    var returnMetrics = calculateReturnMetrics(logReturns);
+    updateReturnDistributionUI(returnMetrics);
     updateTable();
     updateHeatmap();
     updateVolatilityModule();
@@ -2455,5 +2563,129 @@ document.addEventListener('keydown', function(e) {
         openAddRoundModal();
     }
 });
+
+function updateReturnDistributionUI(metrics) {
+    var container = document.getElementById('returnDistribution');
+    if (!container) return;
+    var quantity = metrics.quantity;
+    var mean = metrics.mean;
+    var median = metrics.median;
+    var stdDev = metrics.stdDev;
+    var min = metrics.min;
+    var max = metrics.max;
+    var p5 = metrics.p5;
+    var p25 = metrics.p25;
+    var p50 = metrics.p50;
+    var p75 = metrics.p75;
+    var p95 = metrics.p95;
+    var posCount = metrics.posCount;
+    var negCount = metrics.negCount;
+    var zeroCount = metrics.zeroCount;
+    var positiveRatio = metrics.positiveRatio;
+    var negativeRatio = metrics.negativeRatio;
+    var zeroRatio = metrics.zeroRatio;
+    var skew = metrics.skew;
+
+    if (quantity === 0 || quantity === '--') {
+        container.innerHTML = '<div class="pattern-empty">Nenhuma rodada filtrada para calcular retornos</div>';
+        return;
+    }
+
+    var html = '<div class="return-distribution-card">';
+    html += '<h4>Distribuição de Retornos Logarítmicos</h4>';
+    html += '<p>ln(x_t / x_(t-1)) para rounds filtrados</p>';
+    html += '<div class="return-stats">';
+
+    // Resumo estatístico
+    html += '<div class="stat-row">';
+    html += '<span>Quantidade:</span> <span>' + quantity + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Média:</span> <span>' + mean + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Mediana:</span> <span>' + median + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Desvio-padrão:</span> <span>' + stdDev + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Mínimo:</span> <span>' + min + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Máximo:</span> <span>' + max + '</span>';
+    html += '</div>';
+
+    // Percentis
+    html += '<div class="stat-row">';
+    html += '<span>P5:</span> <span>' + p5 + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>P25:</span> <span>' + p25 + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>P50:</span> <span>' + p50 + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>P75:</span> <span>' + p75 + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>P95:</span> <span>' + p95 + '</span>';
+    html += '</div>';
+
+    // Proporções
+    html += '<div class="stat-row">';
+    html += '<span>Positivos:</span> <span>' + positiveRatio + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Negativos:</span> <span>' + negativeRatio + '</span>';
+    html += '</div>';
+    html += '<div class="stat-row">';
+    html += '<span>Zeros:</span> <span>' + zeroRatio + '</span>';
+    html += '</div>';
+
+    // Assimetria (opcional)
+    html += '<div class="stat-row">';
+    html += '<span>Assimetria:</span> <span>' + skew + '</span>';
+    html += '</div>';
+
+    html += '</div>';
+
+// Histograma simplificado (usando Chart.js existente se disponível)
+// Procurar canvas de retorno na DOM
+    var returnCanvas = document.getElementById('returnHistogram');
+    if (returnCanvas) {
+        var ctx = returnCanvas.getContext('2d');
+        // Destruir gráfico existente se houver
+        if (window.returnDistributionChart) {
+            window.returnDistributionChart.destroy();
+        }
+        // Criar novo gráfico com faixas simples
+        var data = logReturns || [];
+        var histogramData = {
+            labels: ['Negativo', 'Próximo de zero', 'Positivo'],
+            datasets: [{
+                data: [
+                    data.filter(function(r) { return r < 0; }).length,
+                    data.filter(function(r) { return r >= 0 && r <= 0.5; }).length,
+                    data.filter(function(r) { return r > 0.5; }).length
+                ],
+                backgroundColor: ['#ff5252', '#ffe066', '#66bb6a']
+            }]
+        };
+        window.returnDistributionChart = new Chart(ctx, {
+            type: 'bar',
+            data: histogramData,
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true } }
+            }
+        });
+    }
+
+    container.innerHTML = html;
+}
 
 init();

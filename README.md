@@ -49,6 +49,17 @@ Análise **exclusivamente descritiva** e histórica.
 - Lag = distância entre rodadas, não intervalo de tempo
 - Nota visível: *“Não representa previsão de resultados futuros.”*
 
+## Distribuição de Retornos Logarítmicos
+Análise **exclusivamente histórica e descritiva** da variação logarítmica entre multiplicadores consecutivos.
+
+- Fórmula: `r_t = ln(x_t / x_(t-1))` para rodadas consecutivas filtradas (`x_t > 0`, `x_(t-1) > 0`)
+- Métricas: quantidade, média, mediana, desvio-padrão populacional, min/max, percentis (P5/P25/P50/P75/P95), assimetria, proporção de retornos positivos/negativos/zero
+- Visualização: histograma, tabela de faixas, resumo estatístico
+- Filtros: reage ao filtro ativo via `filteredRounds` — nunca usa `rounds` completo para cálculo analítico
+- Exportação: seção `RETORNOS_LOGARITMICOS` no relatório analítico (BOM UTF-8 + CRLF)
+- Casos especiais: dados insuficientes exibem "Necessário: N retornos"; valores iguais resultam em retornos zero; sem NaN/Infinity
+- **Não é previsão** — não prevê o próximo multiplicador, não gera sinais de aposta, não sugere estratégias
+
 ## Execução
 Abrir `index.html` diretamente no navegador (sem servidor necessário). Chart.js 4.4.4 via CDN + Google Fonts Inter/JetBrains Mono.
 
