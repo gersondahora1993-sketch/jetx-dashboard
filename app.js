@@ -21,6 +21,7 @@ const COMP_WINDOWS = ['10', '25', '50', '100', '500', '1000', '1h', '6h', '24h',
 let acfChart = null;
 let currentAcfLag = 20;
 const ACF_LAGS = ['5', '10', '20', '30'];
+let currentAcfMode = 'multiplicadores'; // 'multiplicadores' ou 'retornos'
 
 // B5: Funções seguras para Math.max/min sem spread operator
 function safeMax(arr) {
@@ -1114,18 +1115,30 @@ function onComparisonChange() {
 }
 
 // === Autocorrelacao (UI) ===
-function updateAutocorrelationModule() {
-    var vals = filteredRounds.map(function(r) { return r.value; });
+function updateAutocorrelationModule(mode) {
+    mode = mode || currentAcfMode;
+    var vals, title, labelPrefix;
+    if (mode === 'retornos') {
+        vals = calculateLogReturns(filteredRounds);
+        title = 'Autocorrela\u00e7\u00e3o dos Retornos Logar\u00edtmicos';
+        labelPrefix = 'Retornos';
+    } else {
+        vals = filteredRounds.map(function(r) { return r.value; });
+        title = 'Autocorrela\u00e7\u00e3o dos Multiplicadores';
+        labelPrefix = 'Multiplicadores';
+    }
     var res = calculateAutocorrelation(vals, currentAcfLag);
     var summaryEl = document.getElementById('acfSummary');
     var tableWrap = document.getElementById('acfTableWrap');
     var noteEl = document.getElementById('acfGlobalNote');
+    var titleEl = document.getElementById('acfTitle');
     if (!summaryEl || !tableWrap) return;
 
     var ss = sampleSizeLabel(vals.length);
     summaryEl.innerHTML = '<div class="ss-chip ' + ss.cls + '" style="display:inline-block;margin-bottom:6px">' + ss.label + '</div>' +
-        '<span style="font-size:12px;color:var(--text-secondary);margin-left:8px">Rodadas analisadas: ' + res.n +
+        '<span style="font-size:12px;color:var(--text-secondary);margin-left:8px">' + labelPrefix + ' analisados: ' + res.n +
         ' \u00b7 Lags calculados: ' + res.values.length + ' \u00b7 Refer\u00eancia aproximada de \u00b11.96/\u221an = \u00b1' + (isFinite(res.referenceBand) ? res.referenceBand.toFixed(3) : '--') + '</span>';
+    if (titleEl) titleEl.textContent = title;
 
     if (!res.valid) {
         var needed = res.reason.indexOf('2 rodadas') !== -1 ? 'Necess\u00e1rio: 2 rodadas' : res.reason;
@@ -1143,7 +1156,7 @@ function updateAutocorrelationModule() {
             noteEl.textContent = res.n < 10 ? 'Amostra muito pequena para interpreta\u00e7\u00e3o.' : '';
         }
         // Mesmo quando invalido, popular resumo de maiores se houver valores?
-        updateAcfChart();
+        updateAcfChart(mode);
         return;
     }
 
@@ -1164,7 +1177,7 @@ function updateAutocorrelationModule() {
         if (maxPos === null || v.acf > maxPos.acf) maxPos = v;
         if (maxNeg === null || v.acf < maxNeg.acf) maxNeg = v;
     });
-    var summaryNote = 'Rodadas analisadas: ' + res.n + ' \u00b7 Lags calculados: ' + res.values.length;
+    var summaryNote = labelPrefix + ' analisados: ' + res.n + ' \u00b7 Lags calculados: ' + res.values.length;
     if (maxPos) summaryNote += ' \u00b7 Maior ACF positiva: ' + (maxPos.acf >= 0 ? '+' : '') + maxPos.acf.toFixed(3) + ' (lag ' + maxPos.lag + ')';
     if (maxNeg) summaryNote += ' \u00b7 Maior ACF negativa: ' + maxNeg.acf.toFixed(3) + ' (lag ' + maxNeg.lag + ')';
     summaryEl.innerHTML = '<div class="ss-chip ' + ss.cls + '" style="display:inline-block;margin-bottom:6px">' + ss.label + '</div>' +
@@ -1176,13 +1189,19 @@ function updateAutocorrelationModule() {
     if (!anyElevated) noteEl.textContent = 'Os lags calculados apresentam baixa depend\u00eancia linear observada.';
     else noteEl.textContent = 'Foram observadas autocorrela\u00e7\u00f5es diferentes de zero em alguns lags. Isso descreve a amostra analisada e n\u00e3o permite inferir comportamento futuro.';
 
-    updateAcfChart();
+    updateAcfChart(mode);
 }
 
-function updateAcfChart() {
-    if (!acfChart) return;
-    var vals = filteredRounds.map(function(r) { return r.value; });
+function updateAcfChart(mode) {
+    mode = mode || currentAcfMode;
+    var vals;
+    if (mode === 'retornos') {
+        vals = calculateLogReturns(filteredRounds);
+    } else {
+        vals = filteredRounds.map(function(r) { return r.value; });
+    }
     var res = calculateAutocorrelation(vals, currentAcfLag);
+    if (!acfChart) return;
     if (!res.valid || res.values.length === 0) {
         acfChart.data.labels = [];
         acfChart.data.datasets.forEach(function(ds){ ds.data = []; });
@@ -1199,6 +1218,12 @@ function updateAcfChart() {
 
 function setAcfLag(val) {
     currentAcfLag = parseInt(val);
+    saveSettingsPrefs();
+    updateAutocorrelationModule();
+}
+
+function setAcfMode(mode) {
+    currentAcfMode = mode;
     saveSettingsPrefs();
     updateAutocorrelationModule();
 }
@@ -1428,6 +1453,45 @@ function buildFullAnalyticReportCsv(totalCount, analyzedList, filterDesc, compLi
         }
     }
 
+    // AUTOCORRELACAO DOS RETORNOS LOGARITMICOS
+    var logReturnsVals = calculateLogReturns(analyzedList);
+    var acfReturnsRes = calculateAutocorrelation(logReturnsVals, currentAcfLag);
+    if (!acfReturnsRes.valid) {
+        lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Status', acfReturnsRes.reason || 'Indispon\u00edvel', '', '', '']));
+        if (acfReturnsRes.values && acfReturnsRes.values.length > 0) {
+            acfReturnsRes.values.forEach(function(v){
+                var acfStr = v.acf === null ? '--' : (v.acf >= 0 ? '+' : '') + v.acf.toFixed(3);
+                lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Lag ' + v.lag, 'ACF', acfStr, v.interpretation, '']));
+            });
+        }
+        if (acfReturnsRes.n >= 2 && acfReturnsRes.values.length < currentAcfLag) {
+            for (var k4 = acfReturnsRes.values.length + 1; k4 <= currentAcfLag; k4++) {
+                lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Lag ' + k4, 'ACF', 'Necess\u00e1rio: ' + (k4 + 1) + ' rodadas', '', '']));
+            }
+        }
+    } else {
+        lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Resumo', 'Retornos', acfReturnsRes.n, '', '']));
+        lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Resumo', 'Lag m\u00e1ximo', acfReturnsRes.maxLag, '', '']));
+        lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Resumo', 'Banda de refer\u00eancia', '\u00b1' + acfReturnsRes.referenceBand.toFixed(4), '', '']));
+        var maxPos = null, maxNeg = null;
+        acfReturnsRes.values.forEach(function(v){
+            if (!isFinite(v.acf)) return;
+            if (maxPos === null || v.acf > maxPos.acf) maxPos = v;
+            if (maxNeg === null || v.acf < maxNeg.acf) maxNeg = v;
+        });
+        if (maxPos) lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Resumo', 'Maior ACF positiva', (maxPos.acf >= 0 ? '+' : '') + maxPos.acf.toFixed(3), 'Lag ' + maxPos.lag, '']));
+        if (maxNeg) lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Resumo', 'Maior ACF negativa', maxNeg.acf.toFixed(3), 'Lag ' + maxNeg.lag, '']));
+        acfReturnsRes.values.forEach(function(v){
+            var acfStr2 = (v.acf >= 0 ? '+' : '') + v.acf.toFixed(3);
+            lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Lag ' + v.lag, 'ACF', acfStr2, v.interpretation, '']));
+        });
+        if (acfReturnsRes.values.length < currentAcfLag) {
+            for (var k4 = acfReturnsRes.values.length + 1; k4 <= currentAcfLag; k4++) {
+                lines.push(csvRow(['AUTOCORRELACAO_RETORNOS', 'Lag ' + k4, 'ACF', 'Necess\u00e1rio: ' + (k4 + 1) + ' rodadas', '', '']));
+            }
+        }
+    }
+
     return lines.join('\r\n');
 }
 
@@ -1586,7 +1650,7 @@ function updateAll() {
     updateVolatilityModule();
     updateVolatilityChart();
     renderComparison();
-    updateAutocorrelationModule();
+    updateAutocorrelationModule(currentAcfMode);
     saveToStorage();
 }
 

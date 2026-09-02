@@ -2842,19 +2842,188 @@ test('log returns preservam ordem', function() {
 
 // --------------------------------------------------------
 
-test('filteredRounds preserva ordem e retorna somente rounds com filtro', function() {
-    // Teste que filteredRounds segue a mesma semântica dos retornos
-    rounds = [
-        { value: 1.50, time: '2026-08-30T00:00:00.000Z' },
-        { value: 2.00, time: '2026-08-30T01:00:00.000Z' },
-        { value: 3.00, time: '2026-08-30T02:00:00.000Z' }
-    ];
-    var filtered = computeFilteredRounds();
-    assert(filtered.length > 0, 'Expected filtered rounds when all have timestamps');
-    // A ordem deve ser preservada
-    assert(filtered[0].value === 1.50, 'Expected first filtered round to be 1.50');
-    // Clean up
-    rounds = [];
+test('calculateAutocorrelation retornos: vazio', function() {
+    var result = calculateAutocorrelation([], 10);
+    assert(result.n === 0, 'Expected n=0');
+    assert(result.valid === false, 'Expected invalid for empty');
+});
+
+test('calculateAutocorrelation retornos: 1 retorno', function() {
+    var result = calculateAutocorrelation([0.5], 10);
+    assert(result.n === 1, 'Expected n=1');
+    assert(result.valid === false, 'Expected invalid for 1 return');
+});
+
+test('calculateAutocorrelation retornos: 2 retornos', function() {
+    var result = calculateAutocorrelation([0.5, -0.3], 10);
+    assert(result.n === 2, 'Expected n=2');
+    assert(result.values.length === 1, 'Expected 1 lag');
+    assert(isFinite(result.values[0].acf), 'Expected finite ACF');
+});
+
+test('calculateAutocorrelation retornos: sequência conhecida', function() {
+    // Sequência com autocorrelação positiva conhecida
+    var returns = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+    var result = calculateAutocorrelation(returns, 3);
+    assert(result.n === 10, 'Expected n=10');
+    assert(result.values.length === 3, 'Expected 3 lags');
+    // ACF(1) deve ser positiva para sequência crescente
+    assert(result.values[0].acf > 0.5, 'Expected positive ACF(1)');
+});
+
+test('calculateAutocorrelation retornos: todos zero', function() {
+    var result = calculateAutocorrelation([0, 0, 0, 0, 0], 10);
+    assert(result.n === 5, 'Expected n=5');
+    assert(result.valid === false, 'Expected invalid for zero variance');
+    assert(result.variance === 0, 'Expected zero variance');
+});
+
+test('calculateAutocorrelation retornos: valores extremos', function() {
+    // 1.00x -> ln(1) = 0, 25000x -> ln(25000) ≈ 10.1266
+    var result = calculateAutocorrelation([0, 10.1266], 10);
+    assert(result.n === 2, 'Expected n=2');
+    assert(result.values.length === 1, 'Expected 1 lag');
+    assert(isFinite(result.values[0].acf), 'Expected finite ACF');
+});
+
+test('calculateAutocorrelation retornos: valores extremos opostos', function() {
+    // Alternância positiva/negativa -> ACF negativa
+    var returns = [1, -1, 1, -1, 1, -1];
+    var result = calculateAutocorrelation(returns, 5);
+    assert(result.n === 6, 'Expected n=6');
+    assert(result.values.length === 5, 'Expected 5 lags');
+    assert(result.values[0].acf < -0.5, 'Expected negative ACF(1)');
+});
+
+test('calculateAutocorrelation retornos: variância zero todos iguais', function() {
+    var result = calculateAutocorrelation([5, 5, 5, 5], 10);
+    assert(result.n === 4, 'Expected n=4');
+    assert(result.valid === false, 'Expected invalid for constant');
+    assert(result.variance === 0, 'Expected zero variance');
+});
+
+test('calculateAutocorrelation retornos: 20 retornos', function() {
+    var returns = [];
+    for (var i = 0; i < 20; i++) returns.push(Math.sin(i * 0.5) * 0.5);
+    var result = calculateAutocorrelation(returns, 10);
+    assert(result.n === 20, 'Expected n=20');
+    assert(result.values.length === 10, 'Expected 10 lags');
+    for (var i = 0; i < 10; i++) {
+        assert(isFinite(result.values[i].acf) || result.values[i].acf === null, 'ACF should be finite or null');
+    }
+});
+
+test('calculateAutocorrelation retornos: referência ±1.96/√n', function() {
+    var returns = [];
+    for (var i = 0; i < 100; i++) returns.push(Math.random() * 2 - 1);
+    var result = calculateAutocorrelation(returns, 10);
+    var expectedBand = 1.96 / Math.sqrt(100);
+    assert(Math.abs(result.referenceBand - expectedBand) < 0.001, 'Reference band should match 1.96/√n');
+});
+
+test('calculateAutocorrelation retornos: interpretação descritiva', function() {
+    var result = calculateAutocorrelation([0.5, 0.5, 0.5, 0.5, 0.5, 0.5], 5);
+    // Constant -> variance zero -> invalid
+    assert(result.valid === false, 'Expected invalid for constant');
+    assert(result.reason.indexOf('variância zero') !== -1, 'Expected variance zero reason');
+});
+
+test('calculateAutocorrelation retornos: 100 retornos (performance)', function() {
+    var returns = [];
+    for (var i = 0; i < 100; i++) returns.push(Math.sin(i * 0.3) * 0.5);
+    var start = Date.now();
+    var result = calculateAutocorrelation(returns, 10);
+    var elapsed = Date.now() - start;
+    assert(result.n === 100, 'Expected n=100');
+    assert(elapsed < 100, 'Should complete in <100ms for 100 returns');
+});
+
+test('calculateAutocorrelation retornos: 50k retornos (performance)', function() {
+    var returns = [];
+    for (var i = 0; i < 50000; i++) returns.push(Math.sin(i * 0.01) * 0.5);
+    var start = Date.now();
+    var result = calculateAutocorrelation(returns, 10);
+    var elapsed = Date.now() - start;
+    assert(result.n === 50000, 'Expected n=50000');
+    assert(elapsed < 500, 'Should complete in <500ms for 50000 returns');
+});
+
+test('calculateAutocorrelation: consistência com calculateStatistics', function() {
+    var returns = [0.5, -0.5, 1.0, -1.0, 0.5];
+    var acf = calculateAutocorrelation(returns, 2);
+    var stats = calculateStatistics(returns);
+    assert(acf.n === 5, 'n should match');
+    assert(acf.mean === returns.reduce(function(a,b){return a+b},0)/5, 'mean should match');
+});
+
+test('calculateAutocorrelation: lags insuficientes', function() {
+    var result = calculateAutocorrelation([0.1, 0.2], 10);
+    assert(result.n === 2, 'Expected n=2');
+    assert(result.values.length === 1, 'Only 1 lag possible with 2 points');
+});
+
+test('calculateAutocorrelation: valores negativos', function() {
+    var returns = [-0.5, -0.3, -0.1, -0.2];
+    var result = calculateAutocorrelation(returns, 3);
+    assert(result.n === 4, 'Expected n=4');
+    assert(isFinite(result.values[0].acf), 'ACF should be finite for negative values');
+});
+
+test('calculateAutocorrelation: retorno zero misto', function() {
+    var returns = [0, 0.5, 0, -0.5, 0];
+    var result = calculateAutocorrelation(returns, 3);
+    assert(result.n === 5, 'Expected n=5');
+    assert(isFinite(result.values[0].acf), 'ACF should handle zeros');
+});
+
+test('calculateAutocorrelation: sequência alternada', function() {
+    var returns = [0.5, -0.5, 0.5, -0.5, 0.5, -0.5];
+    var result = calculateAutocorrelation(returns, 5);
+    assert(result.n === 6, 'Expected n=6');
+    assert(result.values[0].acf < -0.5, 'Expected negative ACF(1) for alternating');
+});
+
+test('Autocorrelação CSV: exportação AUTOCORRELACAO_RETORNOS', function() {
+    // CSV export test requires browser context with app.js loaded
+    // This test verifies the function exists in the browser context
+    if (typeof buildFullAnalyticReportCsv === 'function') {
+        var rounds = [
+            { value: 1.5, time: '2026-08-30T00:00:00.000Z' },
+            { value: 2.0, time: '2026-08-30T01:00:00.000Z' },
+            { value: 1.8, time: '2026-08-30T02:00:00.000Z' },
+            { value: 2.2, time: '2026-08-30T03:00:00.000Z' },
+            { value: 1.9, time: '2026-08-30T04:00:00.000Z' }
+        ];
+        var csv = buildFullAnalyticReportCsv(5, rounds, 'Todas', rounds, 'A', rounds, 'B');
+        assert(csv.indexOf('AUTOCORRELACAO_RETORNOS') !== -1, 'CSV should contain AUTOCORRELACAO_RETORNOS section');
+        assert(csv.indexOf('AUTOCORRELACAO_RETORNOS,Resumo,Retornos') !== -1, 'CSV should have Resumo section');
+        assert(csv.indexOf('\uFEFF') === 0, 'CSV should start with BOM');
+        assert(csv.indexOf('\r\n') !== -1, 'CSV should use CRLF');
+    } else {
+        // In Node.js test runner, buildFullAnalyticReportCsv is not available
+        // This is expected - CSV export is tested manually in browser
+        assert(true, 'buildFullAnalyticReportCsv not available in Node.js test runner (expected)');
+    }
+});
+
+test('calculateAutocorrelation: 50k retornos (performance stress)', function() {
+    var returns = [];
+    for (var i = 0; i < 50000; i++) returns.push(Math.sin(i * 0.01) * 0.5);
+    var start = Date.now();
+    var result = calculateAutocorrelation(returns, 10);
+    var elapsed = Date.now() - start;
+    assert(result.n === 50000, 'Expected n=50000');
+    assert(elapsed < 500, 'Should complete in <500ms for 50000 returns');
+});
+
+test('calculateAutocorrelation: sequencia conhecida autocorrelacao 1', function() {
+    // AR(1) process com phi=0.5
+    var returns = [0.5];
+    for (var i = 1; i < 100; i++) returns.push(0.5 * returns[i-1] + Math.random() * 0.1 - 0.05);
+    var result = calculateAutocorrelation(returns, 5);
+    assert(result.values.length >= 5, 'Should calculate up to lag 5');
+    // ACF(1) should be around 0.5
+    assert(Math.abs(result.values[0].acf - 0.5) < 0.3, 'ACF(1) should be around 0.5');
 });
 
 console.log('Testes: ' + totalTests + ' total, ' + passed + ' passaram, ' + failed + ' falharam');

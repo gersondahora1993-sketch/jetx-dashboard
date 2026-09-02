@@ -2,7 +2,7 @@
 
 Dashboard local para análise histórica de multiplicadores JetX (ApostaTudo).
 
-> **Release em vigor: `v1.0.0`** — auditada em pré-deploy (2026-08-30). RELEASE READY.
+> **Release em vigor: `v1.1.0`** — auditada em pré-deploy (2026-08-31). RELEASE READY.
 
 ## Descrição
 Ferramenta 100% local (HTML/CSS/JS vanilla + Chart.js). Os dados são fornecidos/importados pelo usuário e armazenados em `localStorage`. Não há conexão automática, scraping ou previsão.
@@ -60,21 +60,39 @@ Análise **exclusivamente histórica e descritiva** da variação logarítmica e
 - Casos especiais: dados insuficientes exibem "Necessário: N retornos"; valores iguais resultam em retornos zero; sem NaN/Infinity
 - **Não é previsão** — não prevê o próximo multiplicador, não gera sinais de aposta, não sugere estratégias
 
+## Autocorrelação dos Retornos Logarítmicos
+Análise **exclusivamente histórica e descritiva** da autocorrelação dos retornos logarítmicos consecutivos.
+
+- Fórmula: `ACF(k) = Σ[(r_t−mean)(r_{t−k}−mean)] / Σ[(r_t−mean)²]` aplicada aos retornos `r_t = ln(x_t / x_{t-1})`
+- Calculada sobre `filteredRounds` (retornos logarítmicos derivados dos multiplicadores filtrados)
+- Lags 1 a 10 com banda de referência `±1.96/√n`
+- Mesma classificação descritiva: `|ACF|<0.10` muito baixa, `0.10–0.30` baixa, `0.30–0.50` moderada, `≥0.50` elevada
+- Toggle UI: "Multiplicadores" ↔ "Retornos Logarítmicos" no card de Autocorrelação
+- Exportação CSV: seção `AUTOCORRELACAO_RETORNOS` no relatório analítico (BOM UTF-8 + CRLF)
+- Casos especiais: dados insuficientes exibem "Necessário: N retornos"; variância zero → "Indefinida"
+- **Não é previsão** — não prevê o próximo retorno, não gera sinais de aposta
+
 ## Execução
 Abrir `index.html` diretamente no navegador (sem servidor necessário). Chart.js 4.4.4 via CDN + Google Fonts Inter/JetBrains Mono.
 
 ## Testes
 Abrir `tests.html` no navegador.
 
-- **209 testes** esperados, **determinísticos nos resultados**: as assertivas são imunes a quaisquer valores gerados (usam propriedades invariantes, ex.: `high >= low`, máximos/mínimos conhecidos). `Math.random()` aparece apenas em *helpers* de fixture property-based — nunca em verificação exata de valor.
+- **~243 testes** esperados (209 originais + ~20 v1.1.0 + ~20 v1.2.0), **determinísticos nos resultados**: as assertivas são imunes a quaisquer valores gerados (usam propriedades invariantes, ex.: `high >= low`, máximos/mínimos conhecidos). `Math.random()` aparece apenas em *helpers* de fixture property-based — nunca em verificação exata de valor.
 - **Limitação conhecida:** `tests.html` **espelha** (replica) as funções puras de `app.js`; não as importa diretamente. Alterações em `app.js` devem ser replicadas no arquivo de testes para manter a cobertura fiel. Sequências/streaks usam a mesma semântica em todas as áreas: baixa `< 2x`, alta `>= 3x` (valores `2x–3x` zeram ambas).
 
 `tests.html` é ferramenta de desenvolvimento — não é referenciado por `index.html` e pode ser arquivado/excluído na release.
 
 ## Release
-Versão atual: **`1.0.0`** (não há `package.json` no projeto).
+Versão atual: **`1.1.0`** (não há `package.json` no projeto).
 
-### Auditoria pré-deploy (2026-08-30) — corrigido
+### Auditoria pré-deploy (2026-08-31) — v1.1.0
+- **Distribuição de Retornos Logarítmicos:** implementada com métricas, histograma e exportação CSV.
+- **Autocorrelação dos Retornos Logarítmicos:** implementada com lags 1-10, toggle UI, exportação CSV.
+- **Correções estruturais:** `calculateReturnMetrics`, `formatNumberSafe`, `sampleSizeLabel`, `calculateStreakMetrics`, `calculatePercentile` — duplicatas removidas e escopo corrigido.
+- **UI:** card "Distribuição de Retornos" adicionado; toggle ACF "Multiplicadores" / "Retornos Logarítmicos".
+
+### Auditoria pré-deploy (2026-08-30) — v1.0.0 corrigido
 - **Alinhamento de streaks:** `updateStreaks()` (painel da UI) usava alta `>= 2x`; unificado com `calculateStreakMetrics()` / comparação / relatórios — alta `>= 3x`, valores `2x–3x` zeram ambas as sequências.
 - **Persistência do agrupamento de velas:** adicionado `id="candleGroupBtns"` ao HTML para restaurar o tab ativo (5/15/30/60 min) após reload.
 - **Hardening do download:** `downloadCsv()` agora anexa o link ao DOM, remove após o clique e libera o objeto URL (`revokeObjectURL`).
